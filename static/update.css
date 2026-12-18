@@ -1,0 +1,21 @@
+.update-link {color:#c9dcff;background:#203553;border:1px solid #405578;width:100%;margin-bottom:10px}
+#release80:not([hidden]) {display:block;text-align:left;background:#e6f0ff;color:#144fac;width:100%;border:1px solid #bdcff9;padding:11px 16px;margin:10px 0;border-radius:12px}
+dialog:has(.update-shell) {width:min(480px,94vw);max-height:90dvh;overflow-y:auto;box-sizing:border-box;padding:20px}
+.update-shell {color:#172c49;font-size:14px;line-height:1.5}
+.update-shell h2 {margin:0}
+.update-row,.update-top,.update-actions {display:flex;gap:10px;align-items:center;justify-content:space-between}
+.update-top {background:linear-gradient(125deg,#11294c,#205597);color:white;padding:18px 16px;border-radius:15px;margin-top:14px}
+.update-top strong {font-size:22px;font-weight:650}
+.update-top b {font-size:12px;background:#ffffff21;padding:5px 10px;border-radius:22px}
+.update-top div div {font-size:12px;color:#c4dafa}
+.update-shell h3 {font-size:16px;margin:15px 0 8px}
+.release-note {white-space:pre-line;overflow-wrap:anywhere;color:#485d78;margin:4px 0 14px}
+.update-routes {display:grid;grid-template-columns:1fr 1.2fr 1.4fr;gap:4px;background:#f0f4fa;border-radius:12px;padding:4px;margin:12px 0}
+.update-routes button {background:transparent;border:none;font-size:13px;padding:9px 0;min-width:0;color:#526582}
+.update-routes button[aria-pressed=true],#auto80[aria-checked=true] {background:#fff;color:#175bc3;box-shadow:0 1px 5px #143b7726}
+#auto80[aria-checked=true] {color:#086454;background:#e4f8f2;box-shadow:none;border:0}
+.route-list .update-row {padding:6px 0;border-bottom:1px solid #eef1f5;font-size:13px}
+.release-meta,.update-shell details {color:#566780;font-size:12px;line-height:1.65;margin:10px 0}
+.update-shell code {overflow-wrap:anywhere}
+.update-actions {margin-top:14px;justify-content:flex-end;flex-wrap:wrap}
+.update-shell progress {width:100%;accent-color:#2159cb}

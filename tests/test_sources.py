@@ -1,0 +1,132 @@
+import asyncio
+import os
+import time
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import httpx
+
+os.environ["DESK_DB"] = ":memory:"
+import app
+import sources
+from feeds import CN
+
+NOW = datetime(2026, 12, 17, 13, 25, 3, tzinfo=CN)
+HK = "hk00700"
+
+
+def sample(seconds, price=340):
+    return {
+        "market": "HK",
+        "stamp": (NOW - timedelta(seconds=seconds)).isoformat(),
+        "px": price,
+        "ticker": "00700",
+        "name": "腾讯控股",
+        "volume": 100,
+        "prev": 341,
+        "upper": None,
+        "lower": None,
+        "pe": 12,
+        "turn": None,
+    }
+
+
+def test_prefer_but_fail_over():
+    data = {"qq": {HK: sample(900)}, "sina": {HK: sample(3)}}
+    chosen = sources.select(data, NOW, {"HK": True}, "qq")[HK]
+    assert chosen["provider"] == "sina" and app.recent(chosen, NOW)
+    assert not app.recent(data["qq"][HK], NOW)
+    assert sources.select({"qq": {HK: sample(-90)}}, NOW, {"HK": True}) == {}
+
+
+def test_conflicting_providers():
+    data = {"qq": {HK: sample(2)}, "sina": {HK: sample(3, 362)}}
+    chosen = sources.select(data, NOW, {"HK": True})[HK]
+    assert chosen["conflict"] and not app.recent(chosen, NOW)
+
+
+def test_sina_fields():
+    raw = 'var hq_str_rt_hk00700="TENCENT,腾讯控股,340,342.4,342.2,337.6,342,-0.4,-0.117,341.8,342,2337374896,6874084,12.4,0,631,333,2026/12/17,13:25:00,30";'
+    row = sources.sina(raw, [HK])[HK]
+    assert row["px"] == 342 and row["prev"] == 342.4 and app.recent(row, NOW)
+    assert sources.sina(raw, ["hk00001"]) == {}
+
+
+def test_board_cutoff():
+    data = {
+        "code": "BK1326",
+        "preKPrice": 100,
+        "klines": [
+            "2026-12-17 09:31,100,100",
+            "2026-12-17 13:25,100,102",
+            "2026-12-17 13:26,100,90",
+        ],
+    }
+    assert sources.board(data, NOW)[0] == 2
+    assert sources.board(data, NOW + timedelta(days=1)) is None
+
+
+def test_licensed_conversion():
+    assert sources.lb_symbol(HK) == "700.HK"
+    assert sources.lb_symbol("sz002371") == "002371.SZ"
+    row = SimpleNamespace(
+        symbol="700.HK",
+        timestamp=NOW,
+        last_done=300,
+        prev_close=310,
+        volume=123,
+        turnover=37000,
+    )
+    assert sources.lb_rows([row], {"700.HK": HK})[HK]["stamp"] == NOW.isoformat()
+
+
+def test_health_and_backoff():
+    p = sources.Sources()
+    p.log("qq", time.monotonic(), 0)
+    assert not p.ready("qq")
+    p.log("qq", time.monotonic(), 1)
+    assert p.ready("qq")
+    assert next(x for x in p.summary({}) if x["id"] == "qq")["rate"] == 50
+
+
+def test_isolated_failure(monkeypatch):
+    async def fake(c, key, keys):
+        if key == "qq":
+            raise TimeoutError
+        return {HK: sample(2)}
+
+    monkeypatch.setattr(sources, "pull", fake)
+    monkeypatch.setattr(sources, "lb_keys", lambda: (None,))
+    r = asyncio.run(
+        sources.Sources().poll(None, [HK], {"HK": True, "US": False}, "auto")
+    )
+    assert r[HK]["provider"] == "sina"
+
+
+def test_local_boundary():
+    async def run():
+        transport = httpx.ASGITransport(app=app.app, client=("127.0.0.1", 7080))
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://127.0.0.1:8765"
+        ) as c:
+            r = await c.get("/api/tick")
+            assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+            assert (
+                await c.get("/api/state", headers={"Forwarded": "for=remote"})
+            ).status_code == 403
+            assert (await c.post("/api/sources/auto")).status_code == 403
+            assert (
+                await c.post(
+                    "/api/sources/auto",
+                    headers={"X-Desk": "local", "Origin": "https://example.com"},
+                )
+            ).status_code == 403
+            assert (
+                await c.post(
+                    "/api/sources/auto",
+                    headers={"X-Desk": "local", "Origin": "http://127.0.0.1:8765"},
+                )
+            ).status_code == 200
+            assert (await c.get("/chart.js")).status_code == 200
+
+    asyncio.run(run())

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>观潮 8.0 · 量化工作台</title>
+    <link rel="stylesheet" href="/static/style.css" />
+    <script src="/static/bridge.js"></script>
+    <script src="/chart.js"></script>
+    <script defer src="/static/app.js"></script>
+    <link rel="stylesheet" href="/static/v2.css" />
+    <script defer src="/static/report.js"></script>
+    <script defer src="/static/sources.js"></script>
+    <script defer src="/static/pro.js"></script>
+    <link rel="stylesheet" href="/static/five.css" />
+    <script defer src="/static/radar.js"></script>
+    <script defer src="/static/six.js"></script>
+    <link rel="stylesheet" href="/static/six.css" />
+    <script defer src="/static/health.js"></script>
+    <link rel="stylesheet" href="/static/health.css" />
+    <script defer src="/static/experts.js"></script>
+    <link rel="stylesheet" href="/static/book.css"/>
+    <script defer src="/static/book.js"></script>
+    <script defer src="/static/import.js"></script>
+    <script defer src="/static/update.js"></script>
+    <link rel="stylesheet" href="/static/update.css"/>
+  </head>
+  <body>
+    <aside>
+      <div class="brand">
+        <svg viewBox="0 0 36 36">
+          <rect width="36" height="36" rx="10" fill="#3564ff" />
+          <path
+            d="M6 23L14 14L20 20L29 9M13 27L20 23L24 24L30 18"
+            fill="none"
+            stroke="white"
+            stroke-width="2.8"
+            stroke-linejoin="round"
+          /></svg
+        >观潮 <small>8.0</small>
+      </div>
+      <nav></nav>
+      <div class="bottom">
+        <button class="update-link" onclick="updates80.open()">检查更新</button>
+        <div id="markets"></div>
+        <div class="local">◎　仅本机 · 模拟交易</div>
+      </div>
+    </aside>
+    <main>
+      <header>
+        <h1></h1>
+        <div id="feed"></div>
+        <button id="refresh" onclick="refresh()">↻　刷新</button
+        ><button id="bell" onclick="notify()">开启通知</button>
+      </header>
+      <div class="clocks">
+        <span id="clocks"></span
+        ><span>研究记录，不构成投资建议 · 本机模拟</span>
+      </div>
+      <button id="release80" hidden onclick="updates80.open()"></button>
+      <div id="page">
+        <div class="boot5">
+          <b>观潮　8.0</b>
+          <p>正在启动本地引擎…</p>
+        </div>
+      </div>
+    </main>
+    <div id="dock"></div>
+    <dialog id="dialog"></dialog>
+    <div id="toast" hidden></div>
+  </body>
+</html>

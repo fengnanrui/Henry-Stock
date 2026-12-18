@@ -1,0 +1,170 @@
+import asyncio
+import base64
+import hashlib
+import io
+import json
+import time
+import zipfile
+
+import httpx
+import pytest
+from ecdsa import Ed25519, SigningKey
+
+import updater as u
+import bootstrap
+
+
+@pytest.fixture
+def sign(monkeypatch):
+    key = SigningKey.generate(curve=Ed25519)
+    monkeypatch.setattr(
+        u, "PUBLIC", base64.b64encode(key.verifying_key.to_string()).decode()
+    )
+    monkeypatch.setattr(u, "DEVICE", "macos-arm64")
+    monkeypatch.setattr(bootstrap, "DEVICE", "macos-arm64")
+
+    def make(v="8.1", content=b"pkg", **kwargs):
+        now = int(time.time())
+        asset = dict(size=len(content), sha256=hashlib.sha256(content).hexdigest())
+        d = dict(
+            repo=u.REPO,
+            format=1,
+            issued=now,
+            expires=now + 86400,
+            version=v,
+            notes="notes",
+            files={k: asset for k in u.SUFFIX},
+        )
+        d.update(kwargs)
+        buf = json.dumps(d).encode()
+        return json.dumps(
+            dict(
+                payload=base64.b64encode(buf).decode(),
+                signature=base64.b64encode(key.sign(buf)).decode(),
+            )
+        ).encode()
+
+    return make
+
+
+def test_metadata_signature_floor_and_validity(sign):
+    assert u.verify(sign())["version"] == "8.1"
+    assert u.version("8.10") > u.version("8.2.8")
+    body = json.loads(sign())
+    body["payload"] = json.loads(sign("9.0"))["payload"]
+    for raw in [
+        json.dumps(body),
+        sign("7.9"),
+        sign("8.1-beta"),
+        sign(expires=0),
+        sign(issued=int(time.time()) + 1000),
+        sign(repo="someone/other"),
+        sign(files={}),
+    ]:
+        with pytest.raises(Exception):
+            u.verify(raw)
+
+
+def test_race_ignores_old_mirror_and_offline(tmp_path, monkeypatch, sign):
+    ch = u.Channel(tmp_path)
+    ch.info["mode"] = "mirror"
+    old, new = sign("8.1"), sign("8.2")
+    monkeypatch.setattr(u, "fetch", lambda url: new if url.startswith(u.API) else old)
+    asyncio.run(ch.check())
+    assert ch.info["latest"] == "8.2" and ch.info["available"]
+    again = u.Channel(tmp_path)
+    assert again.floor == "8.2"
+    monkeypatch.setattr(u, "fetch", lambda url: old)
+    asyncio.run(again.check())
+    assert again.info["phase"] == "error" and again.floor == "8.2"
+    assert all(url.startswith((u.API, u.ORIGIN)) for url in u.urls("direct").values())
+
+
+@pytest.mark.parametrize("case", ["mirror", "direct", "broken", "allbad"])
+def test_download_fallback_and_recheck(tmp_path, monkeypatch, sign, case):
+    ch = u.Channel(tmp_path)
+    ch.info["mode"] = "mirror" if case == "mirror" else "auto"
+    raw = sign()
+    with monkeypatch.context() as transport:
+        transport.setattr(u, "fetch", lambda url: raw)
+        asyncio.run(ch.check())
+    calls = []
+
+    def respond(req):
+        calls.append(req.url.host)
+        if case == "allbad" or (case == "broken" and len(calls) == 1):
+            content = b"bad"
+        elif len(calls) == 1:
+            raise httpx.ReadTimeout("test")
+        else:
+            content = b"pkg"
+        return httpx.Response(200, stream=httpx.ByteStream(content))
+
+    orig = httpx.Client
+    monkeypatch.setattr(
+        u.httpx,
+        "Client",
+        lambda **kw: orig(transport=httpx.MockTransport(respond), **kw),
+    )
+    asyncio.run(ch.download())
+    assert not list(ch.base.glob("*.part"))
+    if case == "allbad":
+        assert ch.info["phase"] == "error" and not (ch.base / "download.json").exists()
+        return
+    assert ch.info["phase"] == "downloaded"
+    assert calls[0] == ("gh-proxy.com" if case == "mirror" else "github.com")
+    assert ch.approve()["version"] == "8.1"
+    (ch.base / ch.info["file"]).write_bytes(b"bad")
+    with pytest.raises(ValueError):
+        ch.approve()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://github.com/a",
+        "https://example.org/a",
+        "https://github.com:8080",
+        "https://api.github.com@localhost/",
+    ],
+)
+def test_invalid_redirect(url):
+    with pytest.raises(ValueError):
+        u.fetch(url)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["../x", "local/desk.db", "/tmp/file", "C:/file", "a\\b", ".git/hooks/commit"],
+)
+def test_package_boundary(tmp_path, name):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as out:
+        out.writestr(name, "not executable")
+    with pytest.raises(ValueError):
+        bootstrap.unpack(buf, tmp_path)
+
+
+def test_activate_preflight_failure_and_success(sign, tmp_path, monkeypatch):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as out:
+        out.writestr("desktop.py", "# test")
+        out.writestr("runtime/bin/python3.12", "test")
+    content = buf.getvalue()
+    base = tmp_path / "local" / "updates"
+    base.mkdir(parents=True)
+    db = base.parent / "desk.db"
+    db.write_bytes(b"keep")
+    (base / u.filename("8.1", "macos-arm64")).write_bytes(content)
+    signed = sign(content=content)
+    (base / "pending.json").write_bytes(signed)
+    monkeypatch.setattr(
+        bootstrap.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError())
+    )
+    assert bootstrap.activate(tmp_path) == tmp_path
+    assert (base / "rejected.json").is_file()
+    (base / "pending.json").write_bytes(signed)
+    monkeypatch.setattr(bootstrap.subprocess, "run", lambda *a, **k: None)
+    assert bootstrap.activate(tmp_path) == base / "v8.1"
+    assert bootstrap.activate(tmp_path) == base / "v8.1"
+    assert db.read_bytes() == b"keep"

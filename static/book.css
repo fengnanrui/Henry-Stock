@@ -1,0 +1,441 @@
+.book70 {
+  max-width: 1500px;
+  margin: auto;
+}
+.book70 h2,
+.card70 h2 {
+  font-size: 17px;
+  margin: 0;
+}
+.book70 button,
+.card70 button,
+dialog button {
+  touch-action: manipulation;
+}
+.lead70 {
+  isolation: isolate;
+  position: relative;
+  color: white;
+  overflow: hidden;
+  border-radius: 20px;
+  background: linear-gradient(117deg, #102b50, #0a4261 72%, #0c686c);
+  padding: 23px 27px;
+  margin-bottom: 16px;
+  box-shadow: 0 6px 14px #17375d12;
+}
+.lead70:before {
+  position: absolute;
+  inset: 0;
+  content: "";
+  z-index: -1;
+  background: repeating-radial-gradient(
+    ellipse at 88% 226%,
+    transparent 0 18px,
+    #91e2fb0e 19px 20px
+  );
+  mask-image: linear-gradient(100deg, transparent 15%, #000);
+}
+.lead70 h2 {
+  font-weight: 650;
+  font-size: 31px;
+  letter-spacing: 0.025em;
+  color: white;
+  margin: 3px 0 8px;
+}
+.lead70 h2 span {
+  display: inline-block;
+  vertical-align: middle;
+  background: #16717c;
+  color: #d3fff7;
+  border: 1px solid #83d7dc45;
+  font-size: 12px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  margin-left: 6px;
+}
+.lead70 small,
+.lead70 .tiles70 small {
+  color: #cae2f1;
+}
+.lead70 button {
+  background: #ffffff13;
+  color: white;
+  border-color: #ffffff50;
+}
+.lead70 > .tiles70 {
+  border-top: 1px solid #ffffff25;
+  padding: 15px 0 11px;
+  margin-top: 16px;
+}
+.tiles70,
+.quick70,
+.timeline70,
+.funnel70,
+.columns70,
+.board70,
+.picker70 {
+  display: grid;
+  gap: 14px;
+}
+.tiles70 {
+  grid-template-columns: 1fr 1fr 1fr;
+  margin: 10px 0;
+}
+.tiles70 strong {
+  display: block;
+  font-size: clamp(17px, 2vw, 26px);
+  font-variant-numeric: tabular-nums;
+}
+.tiles70 small,
+.q70 small,
+.list70 small,
+.timeline70 small,
+.board70 small {
+  display: block;
+  font-size: 12px;
+  color: #687891;
+}
+.tiles70 > div:not(:first-child) {
+  border-left: 1px solid #8baabb41;
+  padding-left: 16px;
+}
+.columns70 {
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  align-items: start;
+}
+.card70 {
+  min-width: 0;
+  margin-bottom: 16px;
+  padding: 21px;
+}
+.head70 {
+  margin-bottom: 13px;
+}
+.quick70 {
+  grid-template-columns: repeat(4, 1fr);
+  margin-bottom: 16px;
+}
+.quick70 button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 15px;
+  font-weight: 600;
+  gap: 10px;
+  color: #183457;
+  box-shadow: 0 3px 9px #19345405;
+  border-radius: 13px;
+}
+.quick70 svg {
+  width: 21px;
+  height: 21px;
+  stroke: #2759cd;
+  stroke-width: 1.8;
+  fill: none;
+}
+.tabs70 {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin: 9px 0;
+}
+.tabs70 button {
+  border: none;
+  color: #566783;
+  background: #f0f4f9;
+  padding: 8px 14px;
+  border-radius: 8px;
+}
+.tabs70 button.chosen {
+  background: #1c56c5;
+  color: white;
+}
+.q70 > div,
+.list70 button {
+  display: flex;
+  width: 100%;
+  border-radius: 0;
+  align-items: center;
+  text-align: left;
+  gap: 11px;
+  padding: 13px 0;
+  border: 0;
+  border-bottom: 1px solid #edf1f6;
+  color: #213451;
+}
+.q70 i {
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 700;
+  color: #4265af;
+  background: #ecf2fc;
+  padding: 6px;
+  border-radius: 7px;
+}
+.q70 > div > div,
+.list70 button > div:first-child {
+  flex: 1;
+}
+.list70 button > div:nth-child(3) {
+  width: 28%;
+}
+.list70 em {
+  font-size: 20px;
+  color: #829bb8;
+}
+.ok70 {
+  color: #036d56 !important;
+  background: #def7f1 !important;
+}
+.hold70 {
+  color: #975409 !important;
+  background: #fff3df !important;
+}
+.timeline70 {
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.timeline70 > div,
+.funnel70 > div {
+  padding: 9px 11px;
+  background: #f6f8fc;
+  border-radius: 9px;
+  font-size: 13px;
+}
+.timeline70 .now70 {
+  background: #e2efff;
+  color: #1656bf;
+}
+.funnel70 {
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 6px;
+}
+.funnel70 b {
+  float: right;
+  color: #245bd0;
+}
+.board70 {
+  grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
+  gap: 9px;
+}
+.board70 article {
+  min-width: 0;
+  position: relative;
+  padding: 13px 12px;
+  border: 1px solid #dfe8f2;
+  border-radius: 13px;
+}
+.board70 article > b {
+  display: block;
+  margin-right: 17px;
+}
+.board70 .remove70 {
+  position: absolute;
+  right: 2px;
+  top: 2px;
+  border: 0;
+  color: #788da4;
+  background: transparent;
+  font-size: 17px;
+  padding: 5px;
+  min-width: 30px;
+  min-height: 32px;
+}
+.spark70,
+.nospark {
+  height: 42px;
+  display: block;
+  width: 100%;
+  margin: 6px 0;
+}
+.nospark {
+  padding: 12px 0;
+}
+.spark70.large {
+  height: 155px;
+}
+.picker70 {
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+.picker70 label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 4px;
+}
+.picker70 input,
+dialog input[type="checkbox"] {
+  width: auto !important;
+}
+.alerts70 {
+  background: #fff8ed;
+  border: 1px solid #f6c993;
+  border-radius: 14px;
+  padding: 16px;
+  margin-bottom: 16px;
+  color: #783a0d;
+}
+.alerts70 article {
+  border-top: 1px solid #eed6ba;
+  margin-top: 8px;
+  padding: 12px 0;
+}
+.alerts70 article b {
+  font-size: 17px;
+}
+.alerts70 p {
+  margin: 6px 0;
+}
+dialog #extract70 {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 190px;
+  overflow: auto;
+  font-size: 12px;
+}
+dialog #terms70 {
+  min-height: 105px;
+  width: 100%;
+}
+.card70 p {
+  overflow-wrap: anywhere;
+}
+.card70 .row,
+.book70 .row {
+  gap: 6px;
+}
+@media (max-width: 1000px) {
+  .columns70 {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .quick70 {
+    gap: 7px;
+  }
+  .quick70 button {
+    padding: 10px 5px;
+  }
+}
+@media (max-width: 620px) {
+  .lead70 {
+    padding: 16px 15px;
+    border-radius: 16px;
+    font-size: 13px;
+  }
+  .lead70 h2 {
+    font-size: 24px;
+  }
+  .lead70 button {
+    padding: 6px 9px;
+    font-size: 12px;
+  }
+  .lead70 h2 span {
+    font-size: 11px;
+    margin-left: 0;
+  }
+  .tiles70 {
+    gap: 6px;
+    grid-template-columns: 1.1fr 1fr 1fr;
+  }
+  .tiles70 > div:not(:first-child) {
+    padding-left: 9px;
+  }
+  .tiles70 small {
+    font-size: 11px;
+  }
+  .tiles70 strong {
+    font-size: 16px;
+    letter-spacing: -0.4px;
+  }
+  .card70 {
+    padding: 14px;
+  }
+  .card70 .head70 {
+    margin-bottom: 9px;
+  }
+  .quick70 button {
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12px;
+  }
+  .board70 {
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+  .board70 article {
+    padding: 10px 8px;
+    font-size: 13px;
+  }
+  .board70 small {
+    font-size: 10px;
+  }
+  .q70 > div,
+  .list70 button {
+    font-size: 13px;
+    gap: 6px;
+  }
+  .q70 small,
+  .list70 small {
+    font-size: 11px;
+  }
+  .tabs70 button {
+    font-size: 12px;
+    padding: 8px;
+  }
+  .tabs70 {
+    gap: 4px;
+  }
+  .book70 .toolbar {
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .book70 .toolbar button {
+    font-size: 12px;
+    padding: 7px 9px;
+  }
+  .timeline70 > div {
+    font-size: 12px;
+  }
+  .card70 h2 {
+    font-size: 16px;
+  }
+  .list70 em {
+    font-size: 15px;
+  }
+  .book70 .tiles70 strong {
+    overflow-wrap: anywhere;
+  }
+}
+aside nav button:nth-child(n) {
+  order: 0;
+  display: flex;
+}
+aside nav {
+  max-height: calc(100dvh - 210px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.book70 .list70 button > div:nth-child(2) {
+  min-width: 66px;
+  text-align: right;
+  margin-right: 5%;
+}
+.book70 .head70 {
+  font-size: 13px;
+}
+
+.flow71 {
+  border-top: 1px solid #ffffff38;
+  margin: 10px 0 4px;
+  padding-top: 7px;
+  font-size: 13px;
+  color: #f5fbff;
+  font-variant-numeric: tabular-nums;
+}
+.flow71 .link {
+  background: none;
+  color: #9de8ed;
+  min-height: 24px;
+  padding: 2px 4px;
+}
