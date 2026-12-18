@@ -140,7 +140,11 @@ def test_invalid_redirect(url):
 def test_package_boundary(tmp_path, name):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as out:
-        out.writestr(name, "not executable")
+        # ZipInfo normalizes a backslash when writing on Windows. Preserve
+        # the original member name on the wire to exercise the reader.
+        out.writestr(name.replace(chr(92), "/"), "not executable")
+    if chr(92) in name:
+        buf = io.BytesIO(buf.getvalue().replace(b"a/b", name.encode()))
     with pytest.raises(ValueError):
         bootstrap.unpack(buf, tmp_path)
 

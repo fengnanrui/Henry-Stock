@@ -1,6 +1,5 @@
 """Apply only an explicitly approved, verified portable release on a clean restart."""
 
-import json
 import os
 import shutil
 import stat
@@ -25,6 +24,8 @@ def unpack(archive, dest):
                 not rel.parts
                 or rel.is_absolute()
                 or ".." in rel.parts
+                or entry.orig_filename != entry.filename
+                or any(part.endswith((" ", ".")) for part in rel.parts)
                 or ":" in entry.filename
                 or "\\" in entry.filename
                 or stat.S_ISLNK(mode)
