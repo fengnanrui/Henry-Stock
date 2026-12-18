@@ -100,6 +100,7 @@ def test_download_fallback_and_recheck(tmp_path, monkeypatch, sign, case):
             content = b"pkg"
         return httpx.Response(200, stream=httpx.ByteStream(content))
 
+    monkeypatch.setattr(u, "local_proxy", lambda: None)
     orig = httpx.Client
     monkeypatch.setattr(
         u.httpx,
@@ -172,3 +173,63 @@ def test_activate_preflight_failure_and_success(sign, tmp_path, monkeypatch):
     assert bootstrap.activate(tmp_path) == base / "v8.1"
     assert bootstrap.activate(tmp_path) == base / "v8.1"
     assert db.read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("result", ["resume", "full", "bad-start"])
+def test_interrupted_transfer(monkeypatch, result):
+    block = b"x" * 65536
+    content = block + b"done"
+
+    class Interrupted(httpx.SyncByteStream):
+        def __iter__(self):
+            yield block
+            raise httpx.ReadTimeout("interrupted")
+
+    calls = []
+
+    def respond(req):
+        calls.append(req.headers.get("Range"))
+        if len(calls) == 1:
+            return httpx.Response(200, stream=Interrupted())
+        if result == "full":
+            return httpx.Response(200, stream=httpx.ByteStream(content))
+        start = 65536 if result == "resume" else 0
+        return httpx.Response(
+            206,
+            headers={"Content-Range": f"bytes {start}-65539/65540"},
+            stream=httpx.ByteStream(b"done"),
+        )
+
+    orig = httpx.Client
+    monkeypatch.setattr(u, "local_proxy", lambda: None)
+    monkeypatch.setattr(
+        u.httpx,
+        "Client",
+        lambda **kw: orig(transport=httpx.MockTransport(respond), **kw),
+    )
+    out = io.BytesIO()
+    item = dict(size=len(content), sha256=hashlib.sha256(content).hexdigest())
+    if result == "bad-start":
+        with pytest.raises(ValueError, match="range"):
+            u.fetch(u.ORIGIN, out, item)
+    else:
+        u.fetch(u.ORIGIN, out, item)
+        assert out.getvalue() == content
+    assert calls == [None, "bytes=65536-"]
+
+
+def test_loopback_proxy_fails_over(monkeypatch):
+    monkeypatch.setattr(u, "ANDROID", False)
+    monkeypatch.setattr(
+        u.urllib.request, "getproxies", lambda: {"https": "http://127.0.0.1:7897"}
+    )
+    calls = []
+
+    def send(url, stream, asset, progress, proxy):
+        calls.append(proxy)
+        if proxy:
+            raise httpx.ConnectError("offline")
+        return b"ok"
+
+    monkeypatch.setattr(u, "transfer", send)
+    assert u.fetch(u.ORIGIN) == b"ok" and calls == ["http://127.0.0.1:7897", None]

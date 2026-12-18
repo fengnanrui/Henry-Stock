@@ -9,6 +9,8 @@ import platform
 import re
 import sys
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import httpx
@@ -122,11 +124,45 @@ def urls(mode, data=None):
     return (mirrors | original) if mode == "mirror" else (original | mirrors)
 
 
+def local_proxy():
+    """Honor an existing desktop loopback HTTPS proxy, never forward credentials."""
+    if ANDROID:
+        return None
+    try:
+        address = urllib.parse.urlsplit(urllib.request.getproxies().get("https", ""))
+        if (
+            address.scheme == "http"
+            and address.hostname in {"localhost", "127.0.0.1", "::1"}
+            and address.port
+            and not address.username
+            and not address.password
+        ):
+            host = "[::1]" if address.hostname == "::1" else address.hostname
+            return f"http://{host}:{address.port}"
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def fetch(url, output=None, asset=None, progress=None):
-    """Follow only known HTTPS hosts. Stream files without trusting remote length."""
+    """Try the OS loopback proxy first. Network failures can retry direct."""
+    proxy = local_proxy()
+    if proxy:
+        try:
+            return transfer(url, output, asset, progress, proxy)
+        except (httpx.HTTPError, OSError):
+            if output is not None:
+                output.seek(0)
+                output.truncate()
+    return transfer(url, output, asset, progress, None)
+
+
+def transfer(url, output, asset, progress, proxy):
     limit = asset["size"] if asset else 32768
     digest = hashlib.sha256()
-    deadline = time.monotonic() + (240 if asset else 14)
+    total = 0
+    # Slow but active links must not fail at a fixed four-minute boundary.
+    deadline = time.monotonic() + (5400 if asset else 14)
     headers = {
         "Accept-Encoding": "identity",
         "User-Agent": "Guanchao-Updater/" + CURRENT,
@@ -134,44 +170,75 @@ def fetch(url, output=None, asset=None, progress=None):
         if not asset
         else "application/octet-stream",
     }
+    timeout = httpx.Timeout(75 if asset else 8, connect=8)
     with httpx.Client(
-        timeout=15 if asset else 8, trust_env=False, headers=headers
+        timeout=timeout, trust_env=False, proxy=proxy, headers=headers
     ) as client:
-        for _ in range(6):
-            u = httpx.URL(url)
-            if (
-                u.scheme != "https"
-                or u.host not in ALLOWED
-                or u.port not in (None, 443)
-                or u.userinfo
-            ):
+        for attempt in range(3):
+            target = url
+            try:
+                for _ in range(6):
+                    u = httpx.URL(target)
+                    if (
+                        u.scheme != "https"
+                        or u.host not in ALLOWED
+                        or u.port not in (None, 443)
+                        or u.userinfo
+                    ):
+                        raise ValueError("redirect")
+                    extra = {"Range": f"bytes={total}-"} if total else {}
+                    with client.stream("GET", u, headers=extra) as resp:
+                        if resp.is_redirect:
+                            target = str(u.join(resp.headers["location"]))
+                            continue
+                        if (
+                            resp.headers.get("content-encoding", "identity")
+                            != "identity"
+                        ):
+                            raise ValueError("encoding")
+                        if resp.status_code == 206 and total:
+                            if (
+                                resp.headers.get("content-range")
+                                != f"bytes {total}-{limit - 1}/{limit}"
+                            ):
+                                raise ValueError("range")
+                        elif resp.status_code == 200:
+                            if total:
+                                # Origin ignored Range. Never append a second full file.
+                                output.seek(0)
+                                output.truncate()
+                                digest = hashlib.sha256()
+                                total = 0
+                        else:
+                            resp.raise_for_status()
+                            raise ValueError("http")
+                        buf = bytearray()
+                        for chunk in resp.iter_raw(chunk_size=65536):
+                            total += len(chunk)
+                            if total > limit or time.monotonic() > deadline:
+                                raise ValueError("limit")
+                            if output is not None:
+                                digest.update(chunk)
+                                output.write(chunk)
+                                if progress:
+                                    progress(total)
+                            else:
+                                buf.extend(chunk)
+                        if asset and (
+                            total != limit or digest.hexdigest() != asset["sha256"]
+                        ):
+                            raise ValueError("integrity")
+                        return bytes(buf)
                 raise ValueError("redirect")
-            with client.stream("GET", u) as resp:
-                if resp.is_redirect:
-                    url = str(u.join(resp.headers["location"]))
-                    continue
+            except (httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError):
                 if (
-                    resp.status_code != 200
-                    or resp.headers.get("content-encoding", "identity") != "identity"
+                    not asset
+                    or not total
+                    or total >= limit
+                    or attempt == 2
+                    or time.monotonic() > deadline
                 ):
-                    raise ValueError("http")
-                total = 0
-                buf = bytearray()
-                for chunk in resp.iter_raw(chunk_size=65536):
-                    total += len(chunk)
-                    if total > limit or time.monotonic() > deadline:
-                        raise ValueError("limit")
-                    if output is not None:
-                        digest.update(chunk)
-                        output.write(chunk)
-                        if progress:
-                            progress(total)
-                    else:
-                        buf.extend(chunk)
-                if asset and (total != limit or digest.hexdigest() != asset["sha256"]):
-                    raise ValueError("integrity")
-                return bytes(buf)
-    raise ValueError("redirect")
+                    raise
 
 
 def atomic(path, raw):
