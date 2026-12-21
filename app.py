@@ -1261,9 +1261,9 @@ async def add(code: str):
         fail("代码格式错误")
     if code == "sh000300":
         fail("该指数已用于基准对照")
-    if code in codes():
+    if code in DEFAULT or code in get("extra", []):
         return True
-    if len(codes()) >= 150:
+    if len(set(DEFAULT + get("extra", []))) >= 150:
         fail("观察池已满")
     c = app.state.client
     results = await asyncio.gather(
@@ -1276,7 +1276,7 @@ async def add(code: str):
     )
     if code not in r:
         fail("没有匹配的有效行情")
-    put("extra", get("extra", []) + [code])
+    put("extra", list(dict.fromkeys(get("extra", []) + [code])))
     snapshot.setdefault("rows", {}).update(r)
     saved_rows[code] = r[code]
     wake.set()

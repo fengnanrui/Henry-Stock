@@ -103,7 +103,7 @@ function planHead7(b) {
         : b.daytype === "换结构日"
           ? "总仓不增加，先减再买"
           : "仅在执行窗口核对买点";
-  return `<section class="lead70"><div class="row"><div><small>${b.day}　${b.locked ? "09:25 已定档" : "自动计划 · 暂定"}</small><h2>${b.daytype} <span>${b.phase}</span></h2></div>${button7("查看计划　›", "go(2)")}</div><div>${notes}</div>
+  return `<section class="lead70"><div class="row"><div><small>${b.day}　${b.missed ? "错过竞价 · 暂停新开仓" : b.locked ? "09:25 已定档" : "自动计划 · 暂定"}</small><h2>${b.daytype} <span>${b.phase}</span></h2></div>${button7("查看计划　›", "go(2)")}</div><div>${notes}</div>
  <div class="tiles70">${tile7("上证 MA20 / 手动线", fmt(b.line))}${tile7("初筛观察", b.passed + " / " + b.items.length, "含 R0 备选 " + b.items.filter((x) => x.passed && x.confirmed && x.flowSource === "新浪 R0 备选").length + " 只")}${tile7("持仓止损风险", fmt(b.risk.used) + "%", "预算 2%")}</div>
  <div class="flow71" id="funds71">${f.title} ${f.n}/${f.all}　${f.day}　${button7("资金来源 ›", "go(9)", "link")}</div>
  <small>${b.issue ? esc(b.issue) + " · " : ""}${b.day.startsWith("2027") ? "2027 节假日预排 · 以交易所公告为准 · " : ""}基准 ${b.prior}　生成 ${b.stamp.slice(11, 19)}　${b.branch}</small></section>`;
@@ -162,7 +162,7 @@ function item7(k) {
  <div class="tiles70">${tile7("参考价", fmt(x.entry))}${tile7("止损", fmt(x.stop))}${tile7("目标", fmt(x.goal))}</div>
  <p>盈亏比 ${x.rr ? fmt(x.rr) : "无有效空间"}　·　${esc(b.sectors[x.sector]?.name || "行业待核")} ${x.grade} 级</p>
  <p class="note">默认用近 60 根历史高点测算上方空间。还须核对减持与质押、商誉、估值、营收趋势、订单及筹码。候选不等于触发。</p>
- <div class="tabs70">${button7("编辑计划", "dlg.close();edit7('" + k + "')")}${S.rows[k] ? button7("设提醒", "dlg.close();alertRule('" + k + "')") + button7("模拟交易", "dlg.close();order('" + k + "')") : ""}${button7("加入盯盘", "pin7('" + k + "');dlg.close();go(0)")}</div>`;
+ <div class="tabs70">${b.discovery?.selected.includes(k) ? button7("加入自选","keep81('"+k+"')","primary") : ""}${button7("编辑计划", "dlg.close();edit7('" + k + "')")}${S.rows[k] ? button7("设提醒", "dlg.close();alertRule('" + k + "')") + button7("模拟交易", "dlg.close();order('" + k + "')") : ""}${button7("加入盯盘", "pin7('" + k + "');dlg.close();go(0)")}</div>`;
   dlg.showModal();
 }
 function choose7(f) {
@@ -198,29 +198,75 @@ function front7(b) {
     ]
       .map(([n, i]) => button7(symbol(i) + n, "go(" + i + ")"))
       .join("")}</div>
- <div class="columns70"><div>${box7("A 股执行清单", tabs7({ all: "重点", buy: "买入观察", sell: "卖出提醒", wait: "暂不操作" }, focus7, "choose7") + picks7(b, items.slice(0, 12)) + `<p class="note">${b.actions.length ? "已触发条件置顶。" : "当前没有有效触发。"}仅模拟持仓产生持仓类卖出提醒。未触发不推送。</p>`, nav7("全部选股", 1))}</div>${questions7(b)}</div>`
+ ${autoPicks81(b,true)}<div class="columns70"><div>${box7("A 股执行清单", tabs7({ all: "重点", buy: "买入观察", sell: "卖出提醒", wait: "暂不操作" }, focus7, "choose7") + picks7(b, items.slice(0, 12)) + `<p class="note">${b.actions.length ? "已触发条件置顶。" : "当前没有有效触发。"}仅模拟持仓产生持仓类卖出提醒。未触发不推送。</p>`, nav7("全部选股", 1))}</div>${questions7(b)}</div>`
   );
 }
+function autoPicks81(b, compact = false) {
+  const d = b.discovery;
+  if (!d) return "";
+  const selected = d.selected || [];
+  const list = (S.old ? [] : d.leaders).map(k=>b.items.find(x=>x.code===k)).filter(Boolean);
+  const title = compact ? "自动选股 · 池外精选" : "沪深 A 股 · 自动选股";
+  const info = d.stale || S.old ? "行情或扫描已过期，暂不排名" :
+    d.auction ? "竞价期间保留盘前结果" : !d.complete ? "榜单不完整，仅展示已核实的候选" :
+    "已扫描至涨幅门槛";
+  const action = compact ? nav7("查看选股",1) :
+    (d.running ? tag("扫描中","blue") : button7("重新扫描","rescan81()","primary"));
+  const cards=list.slice(0,compact ? 3:5).map((x,i)=>`
+    <button class="candidate81" onclick="item7('${x.code}')">
+      <span class="rank81">${i+1}</span>
+      <span><b>${esc(x.name)}</b><small>${x.code} · ${pct(x.change)}</small></span>
+      <span><b>净入 ${fmt(x.flow,2)} 亿</b><small>主力强度 ${fmt(x.intensity,3)}%</small></span>
+      <span class="metric81"><b>RSI6　${fmt(x.rsi,1)}</b><small>${x.rr>=3?"盈亏比 "+fmt(x.rr):"盈亏比不足"} · ${esc(b.sectors[x.sector]?.name || "行业待核")}</small></span>
+      <span class="chev81">›</span>
+    </button>`).join("");
+  const hint = d.stale || S.old ? info : !selected.length ? "本轮暂无新的池外候选" :
+    "暂时没有通过七项条件的池外股" + (d.pending ? "，还有 "+d.pending+" 只缺少数据" : "");
+  const stats=`<div class="tiles70 stats81">${tile7("市场读取",d.read||0,(d.pages||0)+" 页 · 去重")}${tile7("行情初筛",d.eligible||0,"涨幅、换手、市值等")}${tile7("池外深查",selected.length,"待补 "+(d.pending||0)+" 只")}${tile7("自动通过",S.old?"—":d.passed,"七项通过 · 排除 R0")}</div>`;
+  return box7(title,`
+    ${compact ? "" : stats}
+    <div class="auto-meta81"><span>${esc((d.at||"").slice(5,19).replace("T"," "))}　${esc(info)}${b.phase==="午间核对"?" · 资金取 11:29–11:30 快照":""}</span>
+    ${compact ? "" : button7("看池外明细","filter7('auto');document.getElementById('pool81')?.scrollIntoView()","link")}</div>
+    <div class="auto-list81">${cards || '<p class="note">'+esc(hint)+'</p>'}</div>
+    <p class="note">${compact ? "自动发现的观察候选，未改动已定档计划。" :
+    "新浪沪深涨幅榜 · 盘中约每 3 分钟扫描，最多 20 页。排除原观察池后每轮深查 32 只以内，轮换补采。行业 A/S 且盈亏比 ≥3 优先，其次按主力强度和盈亏比排序，展示前 5 只。点股票看依据，可加入自选。候选不代表买入触发。"}</p>`,action);
+}
+async function rescan81(){
+  await post7({kind:"retry"});
+  toast("已请求市场扫描和补采");
+  await sync();
+  update();
+}
+async function keep81(k) {
+  await api("add/"+k,"POST");
+  dlg.close();
+  await sync();
+  update();
+  toast("已加入自选，后续扫描继续跟踪");
+}
+
 function stocks7(b) {
   let a = b.items.filter(
     (x) =>
       screen7 === "all" ||
+      (screen7 === "auto" ? (b.discovery?.selected||[]).includes(x.code) :
       (screen7 === "pass"
         ? x.passed && verified7(x)
         : screen7 === "drop"
           ? !x.passed || !verified7(x)
-          : x.imported),
+          : x.imported)),
   );
   return (
+    autoPicks81(b) +
     box7(
-      "沪深 A 股 · 强势漏斗",
-      `<div class="tiles70">${tile7("涨幅榜读取", b.ranked, "最多前三页")}${tile7("深度核对", b.items.length, "含观察池")}${tile7("初筛观察", b.passed, "含 R0 备选")}</div><div class="funnel70">${b.filters.map((f, i) => `<div>${esc(f)} <b>${b.items.filter((x) => verified7(x) && x.tests.slice(0, i + 1).every(Boolean)).length}</b></div>`).join("")}</div><p class="note">涨幅榜初选后最多补采 32 只，按可用数据核对。点击股票查看淘汰依据。资金源按个股切换，时间和口径见明细。R0 只作参考。</p>`,
+      "七项条件 · 全部观察股",
+      `<div class="tiles70">${tile7("深度核对", b.items.length, "含观察池")}${tile7("初筛观察", b.passed, "含 R0 备选")}</div><div class="funnel70">${b.filters.map((f, i) => `<div>${esc(f)} <b>${b.items.filter((x) => verified7(x) && x.tests.slice(0, i + 1).every(Boolean)).length}</b></div>`).join("")}</div><p class="note">包含原观察池、自选及自动发现的候选。点击股票查看淘汰依据。资金源按个股切换，时间和口径见明细。R0 只作参考。</p>`,
       button7("＋ 自选", "add()"),
     ) +
     box7(
-      "逐股明细",
+      '<span id="pool81">逐股明细</span>',
       tabs7(
-        { all: "全部", pass: "已通过", drop: "未通过", mine: "自定" },
+        { all: "全部", auto: "池外", pass: "已通过", drop: "未通过", mine: "自定" },
         screen7,
         "filter7",
       ) + picks7(b, a),

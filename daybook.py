@@ -33,6 +33,11 @@ class Desk:
         self.capital = capital.Router(self)
         self.error = ""
         self.universe = list(self.current.get("universe", []))
+        self.intraday = list(self.current.get("intradayPool", []))
+        self.discovered = list(self.current.get("discovered", []))
+        self.rotation = self.current.get("rotation", {})
+        self.scanning = False
+        self.scan_info = self.current.get("scanInfo", {})
         self.cashflows = a.get("funds7", {})
         self.lines = a.get("levels7", {})
         self.evidence = a.get("evidence7", {})
@@ -47,7 +52,14 @@ class Desk:
         self.a.put(key + "7", val)
 
     def keys(self):
-        return list(dict.fromkeys(self.universe + list(self.lines.get("stocks", {}))))
+        return list(
+            dict.fromkeys(
+                self.universe
+                + self.intraday
+                + list(self.lines.get("stocks", {}))
+                + list(self.a.get("rules", {}))
+            )
+        )
 
     def feed_day(self, dt):
         today, prev, before = pulse.dates(dt)
@@ -56,20 +68,131 @@ class Desk:
     def update_universe(self, day, dt):
         # The ranking feed resets before the auction. Preserve the prior close
         # basket for this session, including on a restart, until lock takes over.
-        picks = list(self.data.get("picks", []))
-        preserve = (
-            day == str(dt.date()) == self.current.get("day")
-            and self.universe
-            and (self.a.hhmm(dt) >= 900 or not picks)
-        )
-        if self.lock.get("day") != day and not preserve:
-            self.universe = picks
+        t = self.a.hhmm(dt)
+        same = self.current.get("day") == day
+        today = day == str(dt.date())
+        locked = self.lock.get("day") == day
+        live = today and t >= 930
+        preserve = same and today and t >= 900
+        if not same:
+            self.intraday = []
+            self.discovered = []
+            self.rotation = {}
         holds = [
             k
             for k, pos in self.a.ledger()["pos"].items()
             if pos["qty"] and pulse.code(k)
         ]
-        self.universe = list(dict.fromkeys(self.universe + holds))
+        protected = holds + [x["code"] for x in self.lock.get("chosen", []) if locked]
+        self.universe = list(dict.fromkeys(self.universe + protected))
+        self.scan_info = self.data.get("discovery", {})
+        # The prior close remains the sole basis during the auction.
+        if today and 900 <= t < 930 and (self.universe or locked):
+            return
+        scan = self.data.get("discovery")
+        if scan and (not scan["read"] or scan["at"] != dt.isoformat()):
+            return
+        static = (
+            set(getattr(self.a, "DEFAULT", []))
+            | set(self.a.get("extra", []))
+            | set(self.lines.get("stocks", {}))
+            | set(protected)
+            | set(self.a.get("rules", {}))
+        )
+        pool = self.data.get("pool", {})
+        picks = [
+            k for k in self.data.get("picks", []) if pulse.code(k) and k not in static
+        ]
+        if not picks and same and not live and not (scan and scan["complete"]):
+            return
+        if live:
+            static.update(self.universe)
+            picks = [k for k in picks if k not in static]
+            # Keep verified leaders, then rotate the remaining research slots.
+            # This also covers days with far more than 32 eligible stocks.
+            leaders = [
+                x["code"]
+                for x in self.current.get("items", [])
+                if x["code"] in picks and x["passed"] and x["confirmed"]
+            ][:8]
+            if scan and not scan["complete"]:
+                leaders += [k for k in self.intraday if k in picks and k not in pool]
+            ordered = sorted(picks, key=lambda k: self.rotation.get(k, ""))
+            self.intraday = list(dict.fromkeys(leaders + ordered))[:32]
+            self.rotation = {k: self.rotation.get(k, "") for k in picks}
+            self.rotation.update({k: dt.isoformat() for k in self.intraday})
+            selected = self.intraday
+        elif not locked and not preserve:
+            self.universe = list(dict.fromkeys(picks[:32] + protected))
+            self.intraday = []
+            selected = picks[:32]
+        else:
+            return
+        self.discovered = [k for k in selected if k in pool] if scan else selected
+
+    def discovery(self, dt, p):
+        scan = p.get("scanInfo", {})
+        at = scan.get("at")
+        age = (dt - datetime.fromisoformat(at)).total_seconds() if at else None
+        live = p["day"] == str(dt.date()) and self.a.hhmm(dt) >= 930
+        stale = (
+            not scan.get("read")
+            or age is None
+            or not 0 <= age <= (420 if live else 1800)
+        )
+        # During the auction show the retained basket, not an intraday ranking.
+        auction = p["day"] == str(dt.date()) and 900 <= self.a.hhmm(dt) < 930
+        stale = (
+            stale
+            or abs((dt - datetime.fromisoformat(p["stamp"])).total_seconds()) > 35
+            or not self.fresh_session
+            or bool(self.error)
+            or self.a.snapshot.get("offline", True)
+        )
+        stocks = set(p.get("discovered", [])) - set(self.a.get("extra", []))
+        items = [x for x in p["items"] if x["code"] in stocks]
+        ref = p["day"] if live else p["prior"]
+
+        def valid(x):
+            return (
+                not stale
+                and x["confirmed"]
+                and x["stamp"][:10] == ref
+                and (live or x["stamp"][11:16] >= "15:00")
+                and x["passed"]
+                and x["flowSource"] != capital.PROXY
+                and (x.get("flowStamp") or "")[:10] == ref
+                and (
+                    not live
+                    or capital.morning_snapshot(
+                        datetime.fromisoformat(x["flowStamp"]), dt
+                    )
+                    or (
+                        m.fresh(self.a.snapshot.get("rows", {}).get(x["code"]), dt)
+                        and capital.fresh(datetime.fromisoformat(x["flowStamp"]), dt)
+                    )
+                )
+            )
+
+        ranked = sorted(
+            (x for x in items if valid(x)),
+            key=lambda x: (
+                x["grade"] in ("A", "S") and x["rr"] >= 3,
+                x["intensity"] or 0,
+                x["rr"],
+            ),
+            reverse=True,
+        )
+        return dict(
+            **scan,
+            stale=stale,
+            auction=auction,
+            running=self.scanning,
+            selected=[x["code"] for x in items],
+            leaders=[x["code"] for x in ranked[:5]],
+            passed=len(ranked),
+            pending=sum(not x["confirmed"] or None in x["tests"] for x in items),
+        )
 
     async def loop(self, c):
         await self.a.first_poll.wait()
@@ -83,19 +206,28 @@ class Desk:
                 deep = (
                     time.monotonic() >= nextdeep
                     or self.wake.is_set()
+                    or (
+                        day == str(dt.date())
+                        and 930 <= t < 1500
+                        and self.scan_info.get("at", "") < day + "T09:30"
+                    )
                     or self.current.get("day") != day
                     or day == str(dt.date())
                     and 815 <= t < 925
                     and self.checked != day
                 )
                 self.wake.clear()
+                self.scanning = deep
                 await self.collector.poll(c, dt, deep)
                 self.save("market", self.data)
                 if deep:
                     if day == str(dt.date()) and t >= 815:
                         self.checked = day
                         self.save("checked", day)
-                    nextdeep = time.monotonic() + (180 if 915 <= t <= 1505 else 900)
+                    nextdeep = started + (180 if 915 <= t <= 1505 else 900)
+                    if self.feed_day(self.a.now())[0] != day:
+                        self.wake.set()
+                        continue
                     self.update_universe(day, dt)
                     await self.a.refresh(c)
                     self.a.wake.set()
@@ -105,9 +237,13 @@ class Desk:
             except Exception as e:
                 self.error = "补采中 · " + type(e).__name__
                 logging.getLogger(__name__).exception("daybook")
+            finally:
+                self.scanning = False
             current = self.a.now()
             period = 30 if 800 <= t < 1510 else 90
             delay = max(2, period - (time.monotonic() - started))
+            if current.hour == 9 and current.minute == 29:
+                delay = min(delay, max(1, 60 - current.second))
             if current.hour == 8 and current.minute < 15:
                 delay = min(delay, max(1, 900 - current.minute * 60 - current.second))
             try:
@@ -287,9 +423,9 @@ class Desk:
                 and (
                     capital.fresh(datetime.fromisoformat(current_flow[0]), dt)
                     and m.fresh(r, dt)
-                    or 1130 <= t < 1300
-                    and current_flow[0][:10] == today
-                    and current_flow[0][11:16] == "11:30"
+                    or capital.morning_snapshot(
+                        datetime.fromisoformat(current_flow[0]), dt
+                    )
                     and r["stamp"][11:16] >= "11:30"
                     and not r.get("conflict")
                 )
@@ -461,6 +597,10 @@ class Desk:
             levels=levels,
             actions=actions,
             universe=self.universe,
+            scanInfo=self.scan_info,
+            intradayPool=self.intraday,
+            discovered=self.discovered,
+            rotation=self.rotation,
             amount=tape.get("actual"),
             checked=live and t >= 815,
             stamp=dt.isoformat(),
@@ -855,6 +995,7 @@ class Desk:
             world=self.data.get("world", {}),
             volume=self.data.get("vol", {}),
             breadth=self.data.get("breadth", {}),
+            discovery=self.discovery(dt, p),
             ranked=len(self.data.get("pool", {})),
             sourceTime=self.data.get("sectorTime"),
             auto=self.automation == p["day"],

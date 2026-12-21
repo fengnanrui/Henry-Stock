@@ -439,3 +439,25 @@ aside nav {
   min-height: 24px;
   padding: 2px 4px;
 }
+
+.auto-meta81,.candidate81 {display:flex;align-items:center;justify-content:space-between;gap:8px}
+.auto-meta81 {font-size:12px;color:#536782;flex-wrap:wrap;margin:12px 0}
+.auto-list81 {display:grid;gap:6px}
+.auto-list81 .candidate81 {display:grid;grid-template-columns:26px 1fr 1fr 1fr 14px;align-items:center;width:100%;text-align:left;white-space:normal;background:#f5f8fc;border:1px solid #e5ebf3;border-radius:12px;color:#18324f;padding:12px;line-height:1.5}
+.auto-list81 .candidate81:hover {border-color:#6d9bff;background:#eef5ff}
+.candidate81 small {display:block;color:#576e85;font-size:12px;font-weight:400}
+.rank81 {display:grid;place-items:center;border-radius:8px;background:#dfebff;color:#235ac4;height:26px;font-weight:700}
+.candidate81:first-child .rank81 {background:#176c70;color:white}
+.chev81 {color:#3c60ae;font-size:19px}
+@media(max-width:700px) {
+  .auto-list81 .candidate81 {grid-template-columns:22px 1fr 1.1fr 10px;gap:6px;padding:10px 8px;font-size:13px}
+  .candidate81 small {font-size:11px}
+  .metric81 {grid-column:2/4;grid-row:2;display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:11px}
+  .chev81 {grid-row:1;grid-column:4}
+}
+
+.tiles70.stats81 {grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:700px) {
+  .tiles70.stats81 {grid-template-columns:1fr 1fr}
+  .tiles70.stats81>div:nth-child(3) {border:0;padding-left:0}
+}

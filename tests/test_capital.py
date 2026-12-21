@@ -262,3 +262,18 @@ def test_minute_duplicate_retry_before_expiry(monkeypatch):
         assert len(calls) == 2
 
     asyncio.run(scenario())
+
+
+def test_midday_backfill_is_not_a_live_trade():
+    r = router()
+    noon = DT.replace(hour=12)
+    for minute in (29, 30):
+        stamp = DT.replace(hour=11, minute=minute, second=0)
+        point = c.qq_min(qq(stamp=stamp.strftime("%Y%m%d%H%M")), K, noon)
+        assert point and r.ingest(K, *point, c.MINUTE, noon)
+        assert not c.fresh(stamp, noon)
+        assert not c.morning_snapshot(stamp, noon.replace(hour=13))
+        assert not c.morning_snapshot(stamp, noon + timedelta(days=1))
+    assert not c.qq_min(qq(stamp="202612171128"), K, noon)
+    assert not c.qq_min(qq(stamp="202612171131"), K, noon)
+    assert not c.qq_min(qq(stamp="202612171130"), K, noon.replace(hour=13))

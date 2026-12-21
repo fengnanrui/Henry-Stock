@@ -99,6 +99,22 @@ def fresh(ts, dt):
     )
 
 
+def midday(dt):
+    return 1130 <= dt.hour * 100 + dt.minute < 1300
+
+
+def morning_snapshot(ts, dt):
+    # Minute bars can be labelled by the start or end of the final interval.
+    # Keep the original exchange timestamp. Never extend fresh() for trading.
+    return (
+        midday(dt)
+        and ts.date() == dt.date()
+        and ts.hour == 11
+        and ts.minute in (29, 30)
+        and ts <= dt
+    )
+
+
 def qq_min(data, k, dt):
     if data["code"] != 0:
         return
@@ -107,7 +123,7 @@ def qq_min(data, k, dt):
         return
     latest = trend["minList"][-1]
     ts = datetime.strptime(latest["time"], "%Y%m%d%H%M").replace(tzinfo=feeds.CN)
-    if fresh(ts, dt) and price_ok(latest["Price"], None):
+    if (fresh(ts, dt) or morning_snapshot(ts, dt)) and price_ok(latest["Price"], None):
         return ts, amount(latest["MainNetInflow"])
 
 
@@ -116,7 +132,7 @@ def east_min(data, k, dt):
         return
     cells = data["klines"][-1].split(",")
     ts = datetime.strptime(cells[0], "%Y-%m-%d %H:%M").replace(tzinfo=feeds.CN)
-    if fresh(ts, dt):
+    if fresh(ts, dt) or morning_snapshot(ts, dt):
         return ts, amount(cells[1])
 
 
@@ -134,7 +150,11 @@ class Router:
         self.error = ""
 
     def ingest(self, k, ts, value, src, dt):
-        if not pulse.code(k) or not fresh(ts, dt) or not math.isfinite(value):
+        if (
+            not pulse.code(k)
+            or not (fresh(ts, dt) or morning_snapshot(ts, dt))
+            or not math.isfinite(value)
+        ):
             return False
         old = self.app.flows.get(k)
         if old and datetime.fromisoformat(old[0]) > ts:
@@ -232,6 +252,8 @@ class Router:
                     continue
                 if live:
                     rec = self.app.flows.get(k)
+                    if rec and morning_snapshot(datetime.fromisoformat(rec[0]), dt):
+                        continue
                     if (
                         rec
                         and 0
@@ -322,8 +344,8 @@ class Router:
                     self.app.codes(),
                     key=lambda k: (k not in focus, k not in self.desk.universe),
                 )
-                if feeds.active("CN", dt):
-                    pause = 2
+                if feeds.active("CN", dt) or (day == str(dt.date()) and midday(dt)):
+                    pause = 8 if midday(dt) else 2
                     await self.fill(c, keys, day, dt, True, force)
                 await self.fill(c, keys, prev, dt, False, force)
                 self.error = ""

@@ -154,18 +154,38 @@ def code(k):
 def page(rows):
     out = {}
     for a in rows:
-        k = a["symbol"]
-        if not code(k) or not number(a.get("trade")):
+        if not isinstance(a, dict) or not code(k := a.get("symbol")):
+            continue
+        px, change = number(a.get("trade")), number(a.get("changepercent"))
+        if not px or px <= 0 or change is None or not isinstance(a.get("name"), str):
             continue
         out[k] = dict(
             name=a["name"],
-            px=float(a["trade"]),
-            change=float(a["changepercent"]),
+            px=px,
+            change=change,
             turn=number(a.get("turnoverratio")),
-            cap=round(float(a.get("mktcap") or 0) / 10000, 2),
+            cap=round((number(a.get("mktcap")) or 0) / 10000, 2),
             pe=number(a.get("per")),
+            turnover=number(a.get("amount")),
         )
     return out
+
+
+def shortlist(pool):
+    # Cheap market-wide tests only. Flow, history and a separate quote are
+    # required before a stock can pass the handbook.
+    eligible = [
+        k
+        for k, r in pool.items()
+        if 5 < r["change"] < 9
+        and r["cap"] >= 100
+        and r["turn"] is not None
+        and 0 <= r["turn"] < 20
+        and (r["pe"] or 0) > 0
+        and "ST" not in r["name"].upper()
+        and "退" not in r["name"]
+    ]
+    return sorted(eligible, key=lambda k: (-(pool[k].get("turnover") or 0), k))
 
 
 class Collector:
@@ -212,6 +232,59 @@ class Collector:
                     ms=int((time.monotonic() - start) * 1000),
                     time=datetime.now(CN).strftime("%H:%M:%S"),
                 )
+
+    async def discover(self, c, dt):
+        # Stop at the lower bound of the handbook's gain band. A missing
+        # page must not turn a network failure into a zero-stock market.
+        d = self.data
+        stamp = dt.isoformat()
+        pool = {}
+        gaps = []
+        complete = False
+        source = set()
+        for i in range(1, 21):
+            url = RANK + f"node=hs_a&page={i}"
+            for host in ("vip.stock.finance.sina.com.cn", "money.finance.sina.com.cn"):
+                rows = await self.read(
+                    c,
+                    "新浪 · A股涨幅榜"
+                    if host.startswith("vip")
+                    else "新浪 · 涨幅榜备用",
+                    url.replace("vip.stock.finance.sina.com.cn", host),
+                    lambda raw: page(json.loads(raw)),
+                )
+                if rows and rows.keys() - pool.keys():
+                    source.add(host)
+                    break
+            else:
+                gaps.append(i)
+                if len(gaps) >= 2:
+                    break
+                continue
+            pool.update(rows)
+            if next(reversed(rows.values()))["change"] <= 5:
+                complete = not gaps
+                break
+            if i % 3 == 0:
+                await asyncio.sleep(0.25)
+        scan = dict(
+            at=stamp,
+            pages=i,
+            missing=gaps,
+            complete=complete,
+            read=len(pool),
+            sources=sorted(source),
+        )
+        d["discovery"] = scan
+        if not pool:
+            return
+        picks = shortlist(pool)
+        scan["eligible"] = len(picks)
+        # Keep prior candidates on an incomplete page set, but never
+        # represent them as newly observed by this scan.
+        if not complete:
+            picks = list(dict.fromkeys(picks + d.get("picks", [])))
+        d.update(pool=pool, rankTime=stamp, picks=picks)
 
     async def poll(self, c, dt, deep=False):
         target, prior, before = dates(dt)
@@ -282,30 +355,6 @@ class Collector:
         if not deep:
             return
 
-        async def rank(i):
-            return await self.read(
-                c,
-                "新浪 · A股涨幅榜",
-                RANK + f"node=hs_a&page={i}",
-                lambda b: page(json.loads(b)),
-            )
-
-        parts = await asyncio.gather(*(rank(i) for i in range(1, 4)))
-        pool = {k: r for part in parts if part for k, r in part.items()}
-        if pool:
-            d.update(pool=pool, rankTime=stamp)
-            picks = [
-                k
-                for k, r in pool.items()
-                if 5 < r["change"] < 9
-                and r["cap"] >= 100
-                and r["turn"] is not None
-                and r["turn"] < 20
-                and (r["pe"] or 0) > 0
-                and "ST" not in r["name"].upper()
-            ]
-            d["picks"] = picks[:32]
-
         raw = await self.read(
             c,
             "新浪 · 行业资金",
@@ -347,4 +396,5 @@ class Collector:
                         d.setdefault("members", {})[key] = list(result)
 
                 await asyncio.gather(*(members(k) for k in list(ranks)[:6]))
+        await self.discover(c, dt)
         d["deep"] = stamp

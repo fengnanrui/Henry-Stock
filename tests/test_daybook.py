@@ -357,3 +357,97 @@ def test_missing_auction_never_backfilled():
     assert (
         result["missed"] and not result["chosen"] and "09:25" not in result["auction"]
     )
+
+
+def test_scan_beyond_three_pages_and_fallback():
+    state = {}
+    collector = pulse.Collector(state)
+
+    def request(req):
+        i = int(req.url.params["page"])
+        if i == 4 and req.url.host.startswith("vip."):
+            raise httpx.ReadTimeout("slow")
+        change = {1: 16, 2: 12, 3: 10, 4: 7, 5: 4}[i]
+        row = dict(
+            symbol=f"sh60000{i}",
+            name="示例",
+            trade=8,
+            changepercent=change,
+            turnoverratio=4,
+            mktcap=2500000,
+            per=20,
+            amount=90000000,
+        )
+        return httpx.Response(
+            200, json=[None, {}, row, dict(row, symbol="sh688001", name="*ST示例")]
+        )
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(request)) as c:
+            await collector.discover(c, D)
+
+    asyncio.run(run())
+    assert state["picks"] == ["sh600004"]
+    assert state["discovery"]["pages"] == 5 and state["discovery"]["complete"]
+    assert len(state["discovery"]["sources"]) == 2
+
+
+def test_intraday_rotation_outside_defaults_preserves_lock_and_positions():
+    d, p, _ = setup_board()
+    p(D.replace(hour=9, minute=25))
+    day = str(D.date())
+    protected = "sz000123"
+    d.a.DEFAULT = [K]
+    d.a.put("extra", ["sz300111"])
+    d.a.ledger = lambda: dict(pos={protected: dict(qty=10)})
+    d.a.put("rules", {"sz300222": {}})
+    pool = [f"sh60{i:04d}" for i in range(1, 55)]
+    d.data["picks"] = [K, protected, "sz300111", "sz300222"] + pool
+    before = json.dumps(d.lock)
+    d.update_universe(day, D)
+    assert d.intraday == pool[:32] and protected in d.keys() and "sz300222" in d.keys()
+    d.update_universe(day, D + timedelta(minutes=3))
+    assert set(pool[32:]) <= set(d.intraday)
+    assert json.dumps(d.lock) == before
+    d.data.update(discovery=dict(at=D.isoformat(), read=0, complete=False), picks=[])
+    last = d.intraday[:]
+    d.update_universe(day, D)
+    assert d.intraday == last
+
+
+def test_discovery_ranking_filters_proxy_late_or_stale():
+    d, p, _ = setup_board()
+    p(D)
+    fresh = D.isoformat()
+    info = dict(at=fresh, read=302, complete=True)
+    candidate = dict(
+        code=K,
+        confirmed=True,
+        stamp=fresh,
+        passed=True,
+        tests=[True] * 7,
+        flowSource="腾讯分钟资金",
+        flowStamp=fresh,
+        grade="A",
+        rr=3.5,
+        intensity=0.5,
+    )
+    plan = dict(
+        day=str(D.date()),
+        prior="2026-12-16",
+        stamp=fresh,
+        scanInfo=info,
+        discovered=[K],
+        items=[candidate],
+    )
+    assert d.discovery(D, plan)["leaders"] == [K]
+    assert not d.discovery(D + timedelta(minutes=8), plan)["leaders"]
+    for invalid in [
+        dict(confirmed=False),
+        dict(flowSource=daybook.capital.PROXY),
+        dict(flowStamp=(D - timedelta(seconds=100)).isoformat()),
+        dict(passed=False),
+    ]:
+        assert not d.discovery(D, dict(plan, items=[candidate | invalid]))["leaders"]
+    d.a.put("extra", [K])
+    assert not d.discovery(D, plan)["selected"]

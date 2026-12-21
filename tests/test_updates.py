@@ -16,6 +16,8 @@ import bootstrap
 
 @pytest.fixture
 def sign(monkeypatch):
+    monkeypatch.setattr(u, "CURRENT", "8.0.1")
+    monkeypatch.setattr(bootstrap, "CURRENT", "8.0.1")
     key = SigningKey.generate(curve=Ed25519)
     monkeypatch.setattr(
         u, "PUBLIC", base64.b64encode(key.verifying_key.to_string()).decode()
