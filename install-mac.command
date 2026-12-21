@@ -11,8 +11,8 @@ trap 'rm -rf "$tmp"' EXIT
 base="$tmp/观潮.app/Contents"
 printf %s "$PWD" > "$base/Resources/project.txt"
 /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string local.moneyearn.launcher" "$base/Info.plist"
-/usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string 8.2" "$base/Info.plist"
-/usr/libexec/PlistBuddy -c "Add :CFBundleVersion string 83" "$base/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string 8.3" "$base/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :CFBundleVersion string 84" "$base/Info.plist"
 if [[ -f vendor/Applet.icns ]]; then cp vendor/Applet.icns "$base/Resources/applet.icns"; fi
 /usr/bin/codesign --force --sign - "$tmp/观潮.app"
 if [[ -e "$dest" ]]; then

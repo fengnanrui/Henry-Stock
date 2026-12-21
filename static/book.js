@@ -701,6 +701,19 @@ function details82(i){
   ${button7("查看信号记录","dlg.close();go(4)","link")}`;
   dlg.showModal();
 }
+const rejection82 = {
+  date:"非基准日", idle:"无有效成交量或成交额", stale:"超过 20 分钟",
+  ahead:"时间超前", conflict:"跨源冲突"
+};
+function exclusions82(){
+  const r=S.universe.markets[venue82];
+  dlg.innerHTML=`<div class="row"><h2>${markets[venue82]} · 未计入有效成交</h2>${button7("关闭","dlg.close()")}</div>
+    <p class="note">${clock82(r.at)} 北京时间 · 基准日 ${esc(r.basis)}。每只只计一个原因，每类最多列出 5 个示例。缺报另计。</p>
+    ${Object.entries(r.rejected).map(([k,n])=>`<h3>${esc(rejection82[k]||k)} · ${n} 只</h3>
+      <p class="note">${esc(r.rejectedCodes?.[k]?.join("　"))}</p>`).join("")}
+    <p class="note">盘中初筛剔除超过 20 分钟的报价。买卖观察仅使用 30 秒内的有效新报价。</p>`;
+  dlg.showModal();
+}
 function world82(mode){
   const u=S.universe;
   if(!u)return "";
@@ -719,8 +732,16 @@ function world82(mode){
     const origin={CN:"新浪沪深京 A 股",HK:"港交所 Equity",US:"Nasdaq Trader 全美挂牌股目录"}[m];
     const action=home?nav7("全部计划",2):button7(phone?(phone.active()?"停止后台":"后台监测"):"通知权限","notify()","link");
     body+=`<div class="auto-meta81"><span>${origin} · 腾讯报价${r.secondary?" / 新浪补采 "+r.secondary:""} · ${clock82(r.at)} 北京</span>${action}</div>`;
-    if(r.cached||r.missing)body+=`<p class="banner warn">${r.cached?"使用 "+r.directory+" 缓存名单。":""}${r.missing?"仍缺 "+r.missing+" 只 · "+esc(r.missingCodes.slice(0,6).join(" ")):""}</p>`;
-    if(!home)body+=`<div class="tiles70 stats81">${tile7("应扫",r.total,"按代码去重")}${tile7("已读",r.read,"重试 "+r.retry+" 只")}${tile7("有效成交",r.valid,"无效或旧报 "+(r.read-r.valid))}${tile7("符合初筛",r.count,r.basis)}</div>`;
+    if(r.cached||r.missing){
+      const settled=r.valid>0 && r.gapRounds>=3;
+      const pace=settled ? "连续多轮缺口相同，已恢复常规扫描。" : "约 90 秒后重试。";
+      body+=`<p class="banner warn">${r.cached?"使用 "+esc(r.directory)+" 缓存名单。":""}${r.missing?"仍缺 "+r.missing+" 只 · "+esc(r.missingCodes.slice(0,6).join(" "))+"。":""}${!busy&&!u.errors[m]?pace:""}</p>`;
+    }
+    if(!home){
+      body+=`<div class="tiles70 stats81">${tile7("应扫",r.total,"按代码去重")}${tile7("已读",r.read,"重试 "+r.retry+" 只")}${tile7("有效成交",r.valid,"未计入 "+(r.read-r.valid)+" 只")}${tile7("符合初筛",r.count,r.basis)}</div>`;
+      const reasons=Object.entries(r.rejected||{}).map(([k,n])=>`<span>${esc(rejection82[k]||k)} ${n}</span>`);
+      if(reasons.length)body+=`<div class="exclusions82"><div>${reasons.join("")}</div>${button7("查看示例","exclusions82()","link")}</div>`;
+    }
     const cards=r.plans.slice(0,home?2:5).map((p,i)=>`
       <button class="plan82" onclick="details82(${i})">
         <span><b>${esc(p.name)}</b><small>${esc(p.code)} · ${p.score} 分</small></span>

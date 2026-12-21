@@ -138,20 +138,27 @@ def session(m, dt):
     return str(basis.date()), str(target.date())
 
 
-def valid(row, basis, dt, opened=None):
-    if not row or row["stamp"][:10] != basis or row.get("conflict"):
-        return False
+def reject(row, basis, dt, opened=None):
+    """Return one reason per received quote so coverage totals reconcile."""
+    if not row or row["stamp"][:10] != basis:
+        return "date"
+    if row.get("conflict"):
+        return "conflict"
     ts = datetime.fromisoformat(row["stamp"])
+    age = (dt - ts).total_seconds()
+    if age < 0:
+        return "ahead"
+    if not (row["volume"] or 0) > 0 or not (row["amount"] or 0) > 0:
+        return "idle"
     # A delayed snapshot can be used for ranking, never for a live alert.
     if opened is None:
         opened = feeds.active(row["market"], dt)
-    age = (dt - ts).total_seconds()
-    return (
-        age >= 0
-        and (row["volume"] or 0) > 0
-        and (row["amount"] or 0) > 0
-        and (not opened or age <= 1200)
-    )
+    if opened and age > 1200:
+        return "stale"
+
+
+def valid(row, basis, dt, opened=None):
+    return reject(row, basis, dt, opened) is None
 
 
 def screen(row):
@@ -305,6 +312,7 @@ class Scanner:
         self.wakes = {m: asyncio.Event() for m in MARKETS}
         self.revision = 0
         self.requested = {}
+        self.gaps = {}
 
     def view(self):
         return dict(
@@ -343,14 +351,26 @@ class Scanner:
                 LOG.warning("using cached directory %s", m)
         keys = cache["keys"]
         status["total"] = len(keys)
+        quote_start = self.app.now()
         async with asyncio.timeout(180):
             rows = await quotes(c, keys, status)
         now = self.app.now()
-        if session(m, now) != (basis, target):
+        # The event loop's timeout may stop during system sleep on macOS.
+        # Discard a split batch instead of mixing pre-sleep and new quotes.
+        elapsed = now.timestamp() - quote_start.timestamp()
+        if not 0 <= elapsed <= 180 or session(m, now) != (basis, target):
             self.wakes[m].set()
             return
         opened = feeds.active(m, now)
-        good = [x for x in rows.values() if valid(x, basis, now, opened)]
+        good, rejected, samples = [], {}, {}
+        for code, row in rows.items():
+            reason = reject(row, basis, now, opened)
+            if reason is None:
+                good.append(row)
+            else:
+                rejected[reason] = rejected.get(reason, 0) + 1
+                if rejected[reason] <= 5:
+                    samples.setdefault(reason, []).append(code)
         ranked = sorted(
             [s for x in good if (s := screen(x))],
             key=lambda x: (-x["score"], x["code"]),
@@ -366,12 +386,24 @@ class Scanner:
             if x["code"] not in held:
                 plans.append(make_plan(x, target, now))
         missing = set(keys) - rows.keys()
+        cached = cache["date"] != local_day
+        # Compare the entire gap, not just the first 25 codes shown in the UI.
+        gap = (basis, target, opened, cache["date"], frozenset(missing))
+        rounds = 0
+        if missing or cached:
+            rounds = 1
+            if self.gaps.get(m) == gap:
+                rounds += old.get("gapRounds", 0)
+        self.gaps[m] = gap
         self.results[m] = dict(
             at=now.isoformat(),
             day=target,
             basis=basis,
             directory=cache["date"],
-            cached=cache["date"] != local_day,
+            cached=cached,
+            gapRounds=rounds,
+            rejected=rejected,
+            rejectedCodes=samples,
             total=len(keys),
             read=len(rows),
             missing=len(missing),
@@ -386,6 +418,14 @@ class Scanner:
         self.app.put("market82", self.results)
         self.errors.pop(m, None)
 
+    def pace(self, m):
+        r = self.results.get(m, {})
+        if not r.get("valid"):
+            return 90
+        if (r.get("missing") or r.get("cached")) and r.get("gapRounds", 0) < 3:
+            return 90
+        return 300 if feeds.active(m, self.app.now()) else 3600
+
     async def loop(self, c, m):
         trigger = self.wakes[m]
         try:
@@ -394,9 +434,7 @@ class Scanner:
                 delay = 90
                 try:
                     await self.scan(c, m)
-                    r = self.results.get(m, {})
-                    if r.get("valid") and not r.get("missing") and not r.get("cached"):
-                        delay = 300 if feeds.active(m, self.app.now()) else 3600
+                    delay = self.pace(m)
                 except Exception as e:
                     self.errors[m] = "本轮失败，保留上轮记录 · " + type(e).__name__
                     LOG.exception("market scan %s", m)
@@ -404,7 +442,8 @@ class Scanner:
                     self.progress.pop(m, None)
                     self.revision += 1
                 deadline = time.monotonic() + delay
-                opened = feeds.active(m, self.app.now())
+                finished = self.app.now()
+                opened = feeds.active(m, finished)
                 while not trigger.is_set() and time.monotonic() < deadline:
                     try:
                         await asyncio.wait_for(
@@ -412,7 +451,12 @@ class Scanner:
                         )
                     except TimeoutError:
                         pass
-                    if opened != feeds.active(m, self.app.now()):
+                    now = self.app.now()
+                    # Use elapsed wall time as a second deadline across suspend.
+                    if (
+                        now.timestamp() - finished.timestamp() >= delay
+                        or opened != feeds.active(m, now)
+                    ):
                         break
         finally:
             self.progress.pop(m, None)

@@ -8,7 +8,6 @@ import sys
 import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime
-from pathlib import Path
 from typing import Literal
 
 import httpx
@@ -566,8 +565,6 @@ async def refresh(client):
         data = await providers.poll(
             client, watchlist, opened, get("preference", "auto")
         )
-        scanner.observe(data, now())
-        data = {k: v for k, v in data.items() if k in keys}
         dt = now()
         t = hhmm(dt)
         day = dt.strftime("%Y%m%d")
@@ -577,34 +574,50 @@ async def refresh(client):
         # A second feed may publish the identical closing price with an earlier
         # timestamp. Retain the original timestamp in the cache; never upgrade age.
         confirmed = set()
+        retained = {}
+        backwards.clear()
         for k, v in data.items():
             prior = saved_rows.get(k)
+            if not prior:
+                continue
+            lag = (
+                datetime.fromisoformat(prior["stamp"])
+                - datetime.fromisoformat(v["stamp"])
+            ).total_seconds()
+            if lag <= 0:
+                continue
             close = {"CN": "15:00", "HK": "16:00", "US": "16:00"}[v["market"]]
             if (
-                prior
-                and not opened[v["market"]]
+                not opened[v["market"]]
                 and not v.get("conflict")
                 and v["stamp"][:10] == prior["stamp"][:10]
                 and close <= v["stamp"][11:16]
-                and v["stamp"] < prior["stamp"]
                 and v["px"] == prior["px"]
                 and v["prev"] == prior["prev"]
             ):
                 confirmed.add(k)
                 v["closeOnly"] = True
-        backwards.clear()
-        backwards.update(
-            k
-            for k, v in data.items()
-            if k in saved_rows
-            and k not in confirmed
-            and datetime.fromisoformat(v["stamp"])
-            < datetime.fromisoformat(saved_rows[k]["stamp"])
-        )
-        data = {k: v for k, v in data.items() if k not in backwards}
+            elif (
+                lag <= 3
+                and opened[v["market"]]
+                and not v.get("conflict")
+                and not v.get("closeOnly")
+                and recent(prior, dt)
+            ):
+                # Replicas can lag a few seconds. Keep the original time and
+                # never submit the regressed or retained tick as a new signal.
+                retained[k] = prior
+            else:
+                backwards.add(k)
+        data = {
+            k: v for k, v in data.items() if k not in backwards and k not in retained
+        }
+        scanner.observe(data, dt)
+        data = {k: v for k, v in data.items() if k in keys}
         for k, v in data.items():
             if not v.get("conflict") and k not in confirmed:
                 saved_rows[k] = v
+        data.update((k, v) for k, v in retained.items() if k in keys)
         if not data:
             snapshot.update(offline=True, q={}, rows={})
             store.tracks.clear()
@@ -707,6 +720,21 @@ async def refresh(client):
                 put("close-" + iso, q)
 
 
+def rushing(dt):
+    return any(active(m, dt) for m in ("CN", "HK", "US")) or (
+        (915 <= hhmm(dt) <= 930 or 1500 <= hhmm(dt) <= 1506)
+        and calendar("CN").is_session(dt.date().isoformat())
+    )
+
+
+def idle(rush, elapsed, dt):
+    pause = max(0.15, (2.4 if rush else 10) - elapsed)
+    if rush:
+        return pause
+    # Recheck the session just after the next minute boundary.
+    return min(pause, 60.02 - dt.second - dt.microsecond / 1_000_000)
+
+
 async def watch(client):
     last = 0
     delay = 0
@@ -714,11 +742,7 @@ async def watch(client):
     while True:
         started = asyncio.get_running_loop().time()
         dt = now()
-        rush = (
-            any(active(m, dt) for m in ("CN", "HK", "US"))
-            or (915 <= hhmm(dt) <= 930 or 1500 <= hhmm(dt) <= 1506)
-            and calendar("CN").is_session(dt.date().isoformat())
-        )
+        rush = rushing(dt)
         try:
             if (
                 snapshot.get("offline")
@@ -744,9 +768,11 @@ async def watch(client):
             logging.getLogger(__name__).exception("quote refresh")
         finally:
             first_poll.set()
-        pause = max(
-            0.15, (2.4 if rush else 10) - (asyncio.get_running_loop().time() - started)
-        )
+        finished = now()
+        busy = rushing(finished)
+        pause = idle(busy, asyncio.get_running_loop().time() - started, finished)
+        if busy and not rush:
+            pause = 0.02
         try:
             await asyncio.wait_for(reconnect.wait(), pause)
             reconnect.clear()

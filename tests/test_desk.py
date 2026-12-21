@@ -98,6 +98,16 @@ def test_calendars():
     assert not active("CN", t.replace(day=19))
 
 
+def test_idle_loop_wakes_for_the_open():
+    late = datetime(2026, 12, 21, 22, 29, 59, 950000, tzinfo=CN)
+    assert not app.rushing(late) and app.rushing(late + timedelta(seconds=1))
+    # Ten second idle ticks straddled the US open by 9.9 s on 2026-12-21.
+    assert app.idle(False, 0.1, late) == pytest.approx(0.07)
+    assert app.idle(False, 0.1, late.replace(second=30)) == pytest.approx(9.9)
+    assert app.idle(True, 0.3, late) == pytest.approx(2.1)
+    assert app.idle(True, 5, late) == 0.15
+
+
 def test_factors():
     x = factors([[f"2026-11-{i:02}", "0", i] for i in range(1, 26)], "2026-11-25", 25)
     assert x["ma"] == 15.5 and x["ma5"] == 23 and x["rsi"] == 100
@@ -144,3 +154,34 @@ def test_ledger(monkeypatch):
     data["usAMD"]["stamp"] = dt.isoformat()
     assert trade("usAMD", 1, "us") and trade("usAMD", -1, "us2")
     assert app.ledger()["cash"] == {"CN": 994993.95, "US": 100000, "HK": 999950}
+
+
+def test_refresh_crossing_open_repolls_without_idle_delay(monkeypatch):
+    clock = datetime(2026, 12, 21, 22, 29, 59, 950000, tzinfo=CN)
+    polls = []
+    delays = []
+
+    async def refresh(client):
+        nonlocal clock
+        polls.append(clock)
+        clock += timedelta(milliseconds=100)
+
+    async def pause(task, seconds):
+        nonlocal clock
+        task.close()
+        delays.append(seconds)
+        if len(delays) == 2:
+            raise asyncio.CancelledError
+        clock += timedelta(seconds=seconds)
+        raise TimeoutError
+
+    monkeypatch.setattr(app, "first_poll", asyncio.Event())
+    monkeypatch.setattr(app, "now", lambda: clock)
+    monkeypatch.setattr(app, "refresh", refresh)
+    monkeypatch.setattr(app.desk, "current", {})
+    monkeypatch.setattr(asyncio, "wait_for", pause)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(app.watch(None))
+    assert len(polls) == 2 and not app.rushing(polls[0]) and app.rushing(polls[1])
+    assert delays[0] == pytest.approx(0.02)
+    assert 0.15 <= delays[1] <= 2.4

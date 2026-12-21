@@ -103,6 +103,34 @@ def test_isolated_failure(monkeypatch):
     assert r[HK]["provider"] == "sina"
 
 
+def test_session_does_not_sit_out_a_double_pause(monkeypatch):
+    calls = []
+
+    async def fake(c, key, keys):
+        calls.append(key)
+        return {HK: sample(2)}
+
+    def paused(seconds):
+        p = sources.Sources()
+        for k in ("qq", "sina"):
+            p.retries[k] = time.monotonic() + seconds
+        return p
+
+    monkeypatch.setattr(sources, "pull", fake)
+    monkeypatch.setattr(sources, "lb_keys", lambda: (None,))
+    opened = {"HK": True, "US": False}
+    r = asyncio.run(paused(2).poll(None, [HK], opened, "auto"))
+    assert sorted(calls) == ["qq", "sina"] and HK in r
+    calls.clear()
+    # Outside a session, or once the outage is long, the pause is respected.
+    assert not asyncio.run(paused(2).poll(None, [HK], dict(opened, HK=False), "auto"))
+    assert not asyncio.run(paused(60).poll(None, [HK], opened, "auto"))
+    p = paused(2)
+    p.retries.pop("sina")
+    asyncio.run(p.poll(None, [HK], opened, "auto"))
+    assert calls == ["sina"]
+
+
 def test_local_boundary():
     async def run():
         transport = httpx.ASGITransport(app=app.app, client=("127.0.0.1", 7080))

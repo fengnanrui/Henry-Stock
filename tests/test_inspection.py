@@ -63,6 +63,31 @@ def test_no_clock_regression(monkeypatch):
     assert not app.snapshot["rows"]
 
 
+def test_replica_jitter_keeps_the_newest_quote(monkeypatch):
+    # One provider's replicas answer a second or two apart. Nothing newer has
+    # arrived, so the accepted quote stays instead of blanking the symbol.
+    async def replica(*args):
+        return {key: dict(row, stamp=(dt - timedelta(seconds=2)).isoformat(), px=99)}
+
+    monkeypatch.setattr(app, "now", lambda: dt)
+    monkeypatch.setattr(app, "saved_rows", {key: row})
+    monkeypatch.setattr(app, "backwards", set())
+    monkeypatch.setattr(app, "snapshot", {})
+    monkeypatch.setattr(app.providers, "poll", replica)
+    asyncio.run(app.refresh(None))
+    assert app.snapshot["rows"][key] is row and app.saved_rows[key] is row
+    item = next(x for x in app.coverage(dt, False, opened) if x["code"] == key)
+    assert not app.backwards and "报价时间倒退" not in item["issues"]
+
+    async def disputed(*args):
+        late = (dt - timedelta(seconds=2)).isoformat()
+        return {key: dict(row, stamp=late, px=99, conflict=True)}
+
+    monkeypatch.setattr(app.providers, "poll", disputed)
+    asyncio.run(app.refresh(None))
+    assert app.backwards == {key} and app.saved_rows[key] is row
+
+
 def test_incomplete_pool():
     other = "usAAPL"
     results = inspection.coverage(
@@ -189,3 +214,27 @@ def test_model_outage(monkeypatch):
     monkeypatch.setattr(inspection, "prioritize", fail)
     asyncio.run(app.scan_once(None))
     assert "回退" in app.scan["model"] and app.scan["flags"] == ["历史局限"]
+
+
+@pytest.mark.parametrize(
+    "lag,age,keep", [(3, 0, True), (3.01, 0, False), (1, 31, False)]
+)
+def test_jitter_never_replays_quotes_as_plan_events(monkeypatch, lag, age, keep):
+    accepted = dt - timedelta(seconds=age)
+    prior = dict(row, stamp=accepted.isoformat())
+    observed = []
+
+    async def replica(*args):
+        stamp = (accepted - timedelta(seconds=lag)).isoformat()
+        return {key: dict(row, stamp=stamp, px=120)}
+
+    monkeypatch.setattr(app, "now", lambda: dt)
+    monkeypatch.setattr(app, "saved_rows", {key: prior})
+    monkeypatch.setattr(app, "backwards", set())
+    monkeypatch.setattr(app, "snapshot", {})
+    monkeypatch.setattr(app.providers, "poll", replica)
+    monkeypatch.setattr(app.scanner, "observe", lambda rows, now: observed.extend(rows))
+    asyncio.run(app.refresh(None))
+    assert key not in observed
+    assert (key in app.snapshot["rows"]) == keep
+    assert app.saved_rows[key] == dict(row, stamp=accepted.isoformat())

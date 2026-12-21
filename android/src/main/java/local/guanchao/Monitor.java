@@ -51,17 +51,36 @@ public class Monitor extends Service {
     final Context c;
     Events(Context context){c=context;}
     public void push(int id,String msg){
-        if(allowed(c))c.getSystemService(NotificationManager.class).notify("signal",id,notification(c,ALERT,"观潮 · 交易提示",msg));
+        String title="观潮 · 交易提示";
+        String summary=msg;
+        // Put the action and observed price before the lock screen truncation.
+        String[] parts=msg.split(" · ",6);
+        if(parts.length==6 && parts[5].equals("模拟计划")
+                && (parts[2].equals("买入观察") || parts[2].equals("卖出观察"))){
+            title=parts[2]+" · "+parts[3];
+            summary="模拟 · "+parts[1]+" · "+parts[4];
+        }
+        postAlert(c,"signal",id,title,summary,msg);
     }
+ }
+ static void postAlert(Context c,String tag,int id,String title,String summary,String text){
+   if(!allowed(c))return;
+   try{
+     Notification alert=builder(c,ALERT,title,summary)
+       .setStyle(new Notification.BigTextStyle().bigText(text)).build();
+     c.getSystemService(NotificationManager.class).notify(tag,id,alert);
+   }catch(SecurityException denied){
+     android.util.Log.w("Guanchao","系统通知不可用，信号已保存到本机");
+   }
  }
  static void update(){
     if(engine!=null)engine.callAttr("visible",running||visible);
  }
  static boolean allowed(Context c){return c.checkSelfPermission("android.permission.POST_NOTIFICATIONS")==0;}
- static Notification notification(Context c,String channel,String title,String detail){
+ static Notification.Builder builder(Context c,String channel,String title,String detail){
    return new Notification.Builder(c,channel).setSmallIcon(R.drawable.logo).setContentTitle(title).setContentText(detail)
       .setContentIntent(PendingIntent.getActivity(c,0,new Intent(c,Main.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT))
-      .setAutoCancel(channel.equals(ALERT)).setOngoing(channel.equals(CHANNEL)).build();
+      .setAutoCancel(channel.equals(ALERT)).setOngoing(channel.equals(CHANNEL));
  }
  static void channels(Context c){
    NotificationManager manager=c.getSystemService(NotificationManager.class);
@@ -70,10 +89,14 @@ public class Monitor extends Service {
  }
  @Override public int onStartCommand(Intent i,int flags,int id){
    channels(this);
-   startForeground(1,notification(this,CHANNEL,"观潮 · 监测中","点击返回买卖提示，关闭后台监测可节省电量"));
+   startForeground(1,builder(this,CHANNEL,"观潮 · 监测中","点击返回买卖提示，关闭后台监测可节省电量").build());
    running=true;boot(this);update();return START_NOT_STICKY;
  }
- @Override public void onTimeout(int startId,int fgsType){stopSelf();}
+ @Override public void onTimeout(int startId,int fgsType){
+   stopSelf();
+   String msg="系统后台运行时限已到，请打开观潮确认并重新开启后台监测。";
+   postAlert(this,"service",2,"观潮 · 后台监测已暂停",msg,msg);
+ }
  @Override public void onDestroy(){running=false;update();super.onDestroy();}
  @Override public IBinder onBind(Intent intent){return null;}
 }

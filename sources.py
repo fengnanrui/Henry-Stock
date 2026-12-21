@@ -328,9 +328,16 @@ class Sources:
 
     async def poll(self, c, codes, opened, prefer):
         usa = [k for k in codes if market(k) == "US"]
+        # Avoid an empty poll if both public feeds had a brief outage at
+        # the open. Never bypass a long backoff or an individual pause.
+        public = ("qq", "sina")
+        start_poll = time.monotonic()
+        retry_both = all(
+            0 < self.retries.get(k, 0) - start_poll <= 8 for k in public
+        ) and any(opened.get(market(code)) for code in codes)
 
         async def one(key, keys):
-            if not keys or not self.ready(key):
+            if not keys or not (self.ready(key) or (retry_both and key in public)):
                 return {}
             start = time.monotonic()
             try:
