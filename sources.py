@@ -105,6 +105,8 @@ def sina(raw, codes):
                 "prev": prev,
                 "volume": vol,
                 "amount": amt,
+                "hi": number(a[6] if m == "US" else a[4]),
+                "lo": number(a[7] if m == "US" else a[5]),
                 "stamp": stamp.isoformat(),
                 "change": round((px / prev - 1) * 100, 2),
                 "pe": None,

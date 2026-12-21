@@ -16,8 +16,8 @@ import bootstrap
 
 @pytest.fixture
 def sign(monkeypatch):
-    monkeypatch.setattr(u, "CURRENT", "8.0.1")
-    monkeypatch.setattr(bootstrap, "CURRENT", "8.0.1")
+    monkeypatch.setattr(u, "CURRENT", "8.1")
+    monkeypatch.setattr(bootstrap, "CURRENT", "8.1")
     key = SigningKey.generate(curve=Ed25519)
     monkeypatch.setattr(
         u, "PUBLIC", base64.b64encode(key.verifying_key.to_string()).decode()
@@ -25,7 +25,7 @@ def sign(monkeypatch):
     monkeypatch.setattr(u, "DEVICE", "macos-arm64")
     monkeypatch.setattr(bootstrap, "DEVICE", "macos-arm64")
 
-    def make(v="8.1", content=b"pkg", **kwargs):
+    def make(v="8.2", content=b"pkg", **kwargs):
         now = int(time.time())
         asset = dict(size=len(content), sha256=hashlib.sha256(content).hexdigest())
         d = dict(
@@ -50,7 +50,7 @@ def sign(monkeypatch):
 
 
 def test_metadata_signature_floor_and_validity(sign):
-    assert u.verify(sign())["version"] == "8.1"
+    assert u.verify(sign())["version"] == "8.2"
     assert u.version("8.10") > u.version("8.2.8")
     body = json.loads(sign())
     body["payload"] = json.loads(sign("9.0"))["payload"]
@@ -70,15 +70,15 @@ def test_metadata_signature_floor_and_validity(sign):
 def test_race_ignores_old_mirror_and_offline(tmp_path, monkeypatch, sign):
     ch = u.Channel(tmp_path)
     ch.info["mode"] = "mirror"
-    old, new = sign("8.1"), sign("8.2")
+    old, new = sign("8.2"), sign("8.3")
     monkeypatch.setattr(u, "fetch", lambda url: new if url.startswith(u.API) else old)
     asyncio.run(ch.check())
-    assert ch.info["latest"] == "8.2" and ch.info["available"]
+    assert ch.info["latest"] == "8.3" and ch.info["available"]
     again = u.Channel(tmp_path)
-    assert again.floor == "8.2"
+    assert again.floor == "8.3"
     monkeypatch.setattr(u, "fetch", lambda url: old)
     asyncio.run(again.check())
-    assert again.info["phase"] == "error" and again.floor == "8.2"
+    assert again.info["phase"] == "error" and again.floor == "8.3"
     assert all(url.startswith((u.API, u.ORIGIN)) for url in u.urls("direct").values())
 
 
@@ -116,7 +116,7 @@ def test_download_fallback_and_recheck(tmp_path, monkeypatch, sign, case):
         return
     assert ch.info["phase"] == "downloaded"
     assert calls[0] == ("gh-proxy.com" if case == "mirror" else "github.com")
-    assert ch.approve()["version"] == "8.1"
+    assert ch.approve()["version"] == "8.2"
     (ch.base / ch.info["file"]).write_bytes(b"bad")
     with pytest.raises(ValueError):
         ch.approve()
@@ -162,7 +162,7 @@ def test_activate_preflight_failure_and_success(sign, tmp_path, monkeypatch):
     base.mkdir(parents=True)
     db = base.parent / "desk.db"
     db.write_bytes(b"keep")
-    (base / u.filename("8.1", "macos-arm64")).write_bytes(content)
+    (base / u.filename("8.2", "macos-arm64")).write_bytes(content)
     signed = sign(content=content)
     (base / "pending.json").write_bytes(signed)
     monkeypatch.setattr(
@@ -172,8 +172,8 @@ def test_activate_preflight_failure_and_success(sign, tmp_path, monkeypatch):
     assert (base / "rejected.json").is_file()
     (base / "pending.json").write_bytes(signed)
     monkeypatch.setattr(bootstrap.subprocess, "run", lambda *a, **k: None)
-    assert bootstrap.activate(tmp_path) == base / "v8.1"
-    assert bootstrap.activate(tmp_path) == base / "v8.1"
+    assert bootstrap.activate(tmp_path) == base / "v8.2"
+    assert bootstrap.activate(tmp_path) == base / "v8.2"
     assert db.read_bytes() == b"keep"
 
 

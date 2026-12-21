@@ -19,7 +19,7 @@ function footnav(i) {
     .join("");
 }
 function hub() {
-  page.innerHTML = `<section class="box card"><div class="row"><h2>观潮 <small>8.1</small></h2>${tag("独立模拟 · 研究记录", "blue")}</div><div class="hubgrid">${[10, 1, 0, 2, 4, 5, 6, 7, 3, 8, 12, 13, 14, 15, 9].map((i) => `<button onclick="go(${i})">${symbol(i)}${names[i]}</button>`).join("")}</div></section>
- <section class="card"><div class="row"><h2>版本与更新</h2><button class="primary" onclick="updates80.open()">检查更新</button></div><p class="note">观潮 8.1 · 自动检测、镜像回退与签名校验</p></section>
+  page.innerHTML = `<section class="box card"><div class="row"><h2>观潮 <small>8.2</small></h2>${tag("独立模拟 · 研究记录", "blue")}</div><div class="hubgrid">${[10, 1, 0, 2, 4, 5, 6, 7, 3, 8, 12, 13, 14, 15, 9].map((i) => `<button onclick="go(${i})">${symbol(i)}${names[i]}</button>`).join("")}</div></section>
+ <section class="card"><div class="row"><h2>版本与更新</h2><button class="primary" onclick="updates80.open()">检查更新</button></div><p class="note">观潮 8.2 · 自动检测、镜像回退与签名校验</p></section>
  <section class="card"><h2>提醒与数据</h2><p class="note">${phone ? "后台监测需要允许通知，系统可能限制后台时长。" : "浏览器提醒需要保持页面打开并允许通知。"}自设价格提醒与交易计划分别记录。</p><div class="row"><button onclick="notify()">${phone ? (phone.active() ? "停止后台" : "后台监测") : "开启通知"}</button><button class="primary" onclick="go(9)">检查行情来源</button></div></section>`;
 }

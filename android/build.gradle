@@ -14,8 +14,8 @@ android {
         applicationId 'local.guanchao'
         minSdk 34
         targetSdk 35
-        versionCode 82
-        versionName '8.1'
+        versionCode 83
+        versionName '8.2'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
     }
     compileOptions {
@@ -33,7 +33,7 @@ chaquopy {
 }
 tasks.register('copyCore', Sync) {
     from '..'
-    include 'app.py','updater.py','plan.py','config.py','research.py','operations.py','execution.py','feeds.py','adapter.py','sources.py','signals.py','strategy.py','inspection.py','models.py','manual.py','pulse.py','daybook.py','capital.py'
+    include 'app.py','updater.py','plan.py','config.py','research.py','operations.py','execution.py','feeds.py','adapter.py','sources.py','signals.py','strategy.py','inspection.py','models.py','manual.py','pulse.py','daybook.py','capital.py','universe.py'
     into 'build/shared-py'
 }
 tasks.register('copyUI', Sync) {

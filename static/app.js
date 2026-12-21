@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id),
   dlg = $("dialog");
 const names = [
   "实时盯盘",
-  "A 股选股",
+  "全市场选股",
   "交易计划",
   "分时回放",
   "信号记录",
@@ -593,6 +593,7 @@ async function start() {
         $("bell").textContent = phone.active() ? "停止后台" : "后台监测";
       if (
         S?.planRev === tick.planRev &&
+        S?.universe?.rev === tick.universe &&
         S?.stamp === tick.stamp &&
         tick.old === false &&
         tick.revision === S.inspection?.revision &&

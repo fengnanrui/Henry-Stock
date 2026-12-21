@@ -1,0 +1,444 @@
+"""Exchange directories, batched quotes and independent observation plans."""
+
+import asyncio
+import io
+import logging
+import math
+import re
+import time
+import xml.etree.ElementTree as XML
+import zipfile
+from datetime import datetime
+
+import httpx
+import feeds
+import sources
+
+MARKETS = {"CN": "沪深京", "HK": "港股", "US": "美股"}
+HKEX = "https://www.hkex.com.hk/eng/services/trading/securities/securitieslists/ListOfSecurities.xlsx"
+NASDAQ = "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqtraded.txt"
+SINA = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNode"
+LOG = logging.getLogger(__name__)
+
+
+def hk_codes(raw):
+    codes = set()
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+
+        def file(path):
+            if z.getinfo(path).file_size > 50_000_000:
+                raise ValueError("oversized spreadsheet")
+            return z.open(path)
+
+        with file("xl/sharedStrings.xml") as f:
+            shared = ["".join(x.itertext()) for x in XML.parse(f).getroot()]
+        with file("xl/worksheets/sheet1.xml") as f:
+            for _, row in XML.iterparse(f):
+                if not row.tag.endswith("}row"):
+                    continue
+                fields = {}
+                for cell in row[:4]:
+                    v = "".join(cell.itertext())
+                    fields[cell.get("r", "")[:1]] = (
+                        shared[int(v)] if cell.get("t") == "s" else v
+                    )
+                code = fields.get("A", "").strip()
+                if fields.get("C") == "Equity" and re.fullmatch(r"[0-9]{1,5}", code):
+                    codes.add("hk" + code.zfill(5))
+                row.clear()
+    return sorted(codes)
+
+
+def us_codes(text):
+    codes = set()
+    for line in text.splitlines():
+        a = line.split("|")
+        if len(a) < 10 or a[0] != "Y" or a[5] != "N" or a[7] != "N":
+            continue
+        if re.search(
+            r"\b(warrants?|rights?|preferred|debentures?|notes?|bonds?|units?(?=[.,]?$| (?:each|consisting|comprising)))\b",
+            a[2].strip(),
+            re.I,
+        ):
+            continue
+        if re.fullmatch(r"[A-Z]{1,6}(?:\.[A-Z])?", a[1]):
+            codes.add("us" + a[1])
+    return sorted(codes)
+
+
+async def directory(client, m):
+    async def read(url):
+        for n in range(2):
+            try:
+                target = (
+                    url.replace(
+                        "vip.stock.finance.sina.com.cn", "money.finance.sina.com.cn"
+                    )
+                    if n
+                    else url
+                )
+                r = await client.get(target, timeout=9)
+                r.raise_for_status()
+                if len(r.content) > 5_000_000:
+                    raise ValueError("directory size")
+                return r
+            except (httpx.HTTPError, ValueError):
+                if n:
+                    raise
+                await asyncio.sleep(0.45)
+
+    if m == "HK":
+        keys = await asyncio.to_thread(hk_codes, (await read(HKEX)).content)
+    elif m == "US":
+        keys = us_codes((await read(NASDAQ)).text)
+    else:
+        total = int((await read(SINA + "StockCount?node=hs_a")).json())
+        if not 1 <= total <= 15000:
+            raise ValueError("invalid total")
+        codes = set()
+
+        async def part(i):
+            rows = (
+                await read(SINA + f"Data?num=100&sort=symbol&asc=1&node=hs_a&page={i}")
+            ).json()
+            return {
+                x["symbol"]
+                for x in rows
+                if isinstance(x, dict)
+                and re.fullmatch(
+                    r"(?:sh6|sz[03]|bj[489])[0-9]{5}", str(x.get("symbol"))
+                )
+            }
+
+        # Sort by immutable symbol, never by an intraday price or gain.
+        for i in range(1, math.ceil(total / 100) + 1, 3):
+            for group in await asyncio.gather(
+                *(part(j) for j in range(i, min(i + 3, math.ceil(total / 100) + 1)))
+            ):
+                codes.update(group)
+            await asyncio.sleep(0.15)
+        if len(codes) != total:
+            raise ValueError(f"directory incomplete {len(codes)}/{total}")
+        keys = sorted(codes)
+    if len(keys) < {"HK": 1000, "US": 3000, "CN": 4000}[m]:
+        raise ValueError("truncated directory")
+    return keys
+
+
+def session(m, dt):
+    """Quote session and plan deadline in exchange time, including holidays."""
+    local = dt.astimezone(feeds.tz(m))
+    cal = feeds.calendar(m)
+    day = cal.date_to_session(str(local.date()), direction="next")
+    today = day.date() == local.date()
+    after = today and dt >= cal.session_close(day)
+    started = today and (local.hour, local.minute) >= (9, 30)
+    basis = day if started else cal.previous_session(day)
+    target = cal.next_session(day) if after else day
+    return str(basis.date()), str(target.date())
+
+
+def valid(row, basis, dt, opened=None):
+    if not row or row["stamp"][:10] != basis or row.get("conflict"):
+        return False
+    ts = datetime.fromisoformat(row["stamp"])
+    # A delayed snapshot can be used for ranking, never for a live alert.
+    if opened is None:
+        opened = feeds.active(row["market"], dt)
+    age = (dt - ts).total_seconds()
+    return (
+        age >= 0
+        and (row["volume"] or 0) > 0
+        and (row["amount"] or 0) > 0
+        and (not opened or age <= 1200)
+    )
+
+
+def screen(row):
+    m = row["market"]
+    gain = row["change"]
+    price = row["px"]
+    hi, lo = row.get("hi"), row.get("lo")
+    amount = row["amount"] * (10000 if m == "CN" else 1)
+    if not (
+        1 <= gain < 9
+        and hi
+        and lo
+        and hi >= price > lo > 0
+        and price >= 1
+        and amount >= {"CN": 100_000_000, "HK": 30_000_000, "US": 50_000_000}[m]
+    ):
+        return
+    if row.get("upper") and hi * 1.001 > row["upper"]:
+        return
+    if m == "CN" and ("ST" in row["name"].upper() or "退" in row["name"]):
+        return
+    strength = (price - lo) / (hi - lo)
+    if strength < 0.65:
+        return
+    score = round(
+        40 * strength
+        + 30 * min(1, gain / 6)
+        + 30 * min(1, math.log10(amount / 1e7) / 3),
+        2,
+    )
+    return dict(
+        code=row["code"],
+        name=row["name"][:40],
+        stamp=row["stamp"],
+        px=price,
+        change=gain,
+        amount=round(amount / 1e8, 2),
+        strength=round(strength * 100),
+        hi=hi,
+        lo=lo,
+        score=score,
+    )
+
+
+async def quotes(client, keys, progress):
+    rows = {}
+
+    async def batch(group):
+        symbols = ["r_" + k if k.startswith("hk") else k for k in group]
+        try:
+            r = await client.get(
+                "https://qt.gtimg.cn/q=" + ",".join(symbols), timeout=6
+            )
+            r.raise_for_status()
+            raw = r.content.decode("gb18030", "replace").replace("v_r_hk", "v_hk")
+            rows.update(feeds.quotes(raw, set(group)))
+        except (httpx.HTTPError, ValueError):
+            pass
+
+    async def run(todo, size):
+        for i in range(0, len(todo), size * 2):
+            await asyncio.gather(
+                *(
+                    batch(todo[j : j + size])
+                    for j in range(i, min(len(todo), i + size * 2), size)
+                )
+            )
+            progress["read"] = len(rows)
+            await asyncio.sleep(0.20)
+
+    await run(keys, 160)
+    missing = [k for k in keys if k not in rows]
+    progress["retry"] = len(missing)
+    if missing:
+        await run(missing, 80)
+    # The second provider uses different symbols and batch limits.
+    remaining = [k for k in missing if k not in rows]
+    for i in range(0, len(remaining), 100):
+        try:
+            more = await sources.pull(client, "sina", remaining[i : i + 100])
+        except (httpx.HTTPError, TimeoutError, OSError, ValueError):
+            more = {}
+        rows.update(more)
+        progress["read"] = len(rows)
+        await asyncio.sleep(0.2)
+    progress["secondary"] = len(rows) - (len(keys) - len(remaining))
+    return rows
+
+
+def make_plan(row, day, dt):
+    # Observation thresholds only, not tick-rounded executable orders.
+    entry = math.ceil(row["hi"] * 1.001 * 1000) / 1000
+    risk = max(0.015, min(0.04, (row["hi"] - row["lo"]) / entry / 2))
+    return dict(
+        **row,
+        day=day,
+        created=dt.isoformat(),
+        entry=entry,
+        stop=round(entry * (1 - risk), 3),
+        target=round(entry * (1 + 2 * risk), 3),
+        phase="watch",
+        last=None,
+        seen=None,
+    )
+
+
+def advance(p, r, dt):
+    """Only a later, fresh regular-session quote may change the plan state."""
+    m = feeds.market(p["code"])
+    if (
+        not r
+        or r.get("code") != p["code"]
+        or r.get("conflict")
+        or r.get("closeOnly")
+        or not (r.get("volume") or 0) > 0
+    ):
+        return
+    stamp = datetime.fromisoformat(r["stamp"])
+    if (
+        not stamp.tzinfo
+        or not 0 <= (dt - stamp).total_seconds() <= 30
+        or stamp <= datetime.fromisoformat(p["created"])
+        or stamp.astimezone(feeds.tz(m)).date().isoformat() != p["day"]
+        or not feeds.active(m, dt)
+        or not feeds.active(m, stamp)
+        or (p["seen"] and stamp <= datetime.fromisoformat(p["seen"]))
+    ):
+        return
+    px = r["px"]
+    if not 0 < px < 1e8:
+        return
+    p.update(last=px, seen=r["stamp"], provider=r.get("provider", ""))
+    if p["phase"] == "watch":
+        if px <= p["stop"] or px >= p["target"]:
+            p["phase"] = "invalid"
+        elif px >= p["entry"]:
+            p["phase"] = "triggered"
+            return "买入观察 · 突破"
+    elif p["phase"] == "triggered":
+        if px <= p["stop"] or px >= p["target"]:
+            p["phase"] = "stop" if px <= p["stop"] else "target"
+            return "卖出观察 · 止损" if p["phase"] == "stop" else "卖出观察 · 止盈"
+
+
+class Scanner:
+    def __init__(self, app):
+        self.app = app
+        self.results = app.get("market82", {})
+        self.progress = {}
+        self.errors = {}
+        self.wakes = {m: asyncio.Event() for m in MARKETS}
+        self.revision = 0
+        self.requested = {}
+
+    def view(self):
+        return dict(
+            rev=self.revision,
+            markets=self.results,
+            progress=self.progress,
+            errors=self.errors,
+        )
+
+    def request(self, m):
+        if (
+            m not in MARKETS
+            or m in self.progress
+            or time.monotonic() - self.requested.get(m, -60) < 30
+        ):
+            return False
+        self.requested[m] = time.monotonic()
+        self.wakes[m].set()
+        return True
+
+    async def scan(self, c, m):
+        dt = self.app.now()
+        basis, target = session(m, dt)
+        local_day = str(dt.astimezone(feeds.tz(m)).date())
+        status = self.progress[m] = dict(read=0, total=0)
+        self.revision += 1
+        cache = self.app.get("directory82-" + m, {})
+        if cache.get("date") != local_day:
+            try:
+                keys = await directory(c, m)
+                cache = dict(date=local_day, keys=keys)
+                self.app.put("directory82-" + m, cache)
+            except Exception:
+                if not cache.get("keys"):
+                    raise
+                LOG.warning("using cached directory %s", m)
+        keys = cache["keys"]
+        status["total"] = len(keys)
+        async with asyncio.timeout(180):
+            rows = await quotes(c, keys, status)
+        now = self.app.now()
+        if session(m, now) != (basis, target):
+            self.wakes[m].set()
+            return
+        opened = feeds.active(m, now)
+        good = [x for x in rows.values() if valid(x, basis, now, opened)]
+        ranked = sorted(
+            [s for x in good if (s := screen(x))],
+            key=lambda x: (-x["score"], x["code"]),
+        )
+        old = self.results.get(m, {})
+        # A plan is fixed for its session. Refreshing the ranking must not
+        # chase a rising trigger or discard a live exit alert.
+        plans = [p for p in old.get("plans", []) if p["day"] == target]
+        held = {x["code"] for x in plans}
+        for x in ranked:
+            if len(plans) >= 5:
+                break
+            if x["code"] not in held:
+                plans.append(make_plan(x, target, now))
+        missing = set(keys) - rows.keys()
+        self.results[m] = dict(
+            at=now.isoformat(),
+            day=target,
+            basis=basis,
+            directory=cache["date"],
+            cached=cache["date"] != local_day,
+            total=len(keys),
+            read=len(rows),
+            missing=len(missing),
+            missingCodes=sorted(missing)[:25],
+            retry=status.get("retry", 0),
+            secondary=status.get("secondary", 0),
+            valid=len(good),
+            count=len(ranked),
+            leaders=ranked[:10],
+            plans=plans,
+        )
+        self.app.put("market82", self.results)
+        self.errors.pop(m, None)
+
+    async def loop(self, c, m):
+        trigger = self.wakes[m]
+        try:
+            while True:
+                trigger.clear()
+                delay = 90
+                try:
+                    await self.scan(c, m)
+                    r = self.results.get(m, {})
+                    if r.get("valid") and not r.get("missing") and not r.get("cached"):
+                        delay = 300 if feeds.active(m, self.app.now()) else 3600
+                except Exception as e:
+                    self.errors[m] = "本轮失败，保留上轮记录 · " + type(e).__name__
+                    LOG.exception("market scan %s", m)
+                finally:
+                    self.progress.pop(m, None)
+                    self.revision += 1
+                deadline = time.monotonic() + delay
+                opened = feeds.active(m, self.app.now())
+                while not trigger.is_set() and time.monotonic() < deadline:
+                    try:
+                        await asyncio.wait_for(
+                            trigger.wait(), min(15, deadline - time.monotonic())
+                        )
+                    except TimeoutError:
+                        pass
+                    if opened != feeds.active(m, self.app.now()):
+                        break
+        finally:
+            self.progress.pop(m, None)
+
+    def active_plans(self, dt):
+        for m, record in self.results.items():
+            if not feeds.active(m, dt):
+                continue
+            day = str(dt.astimezone(feeds.tz(m)).date())
+            for p in record["plans"]:
+                if p["day"] == day and p["phase"] in ("watch", "triggered"):
+                    yield p
+
+    def observe(self, rows, dt):
+        changed = False
+        for plan in self.active_plans(dt):
+            key = plan["code"]
+            before = plan["phase"]
+            signal = advance(plan, rows.get(key), dt)
+            if signal:
+                msg = f"{MARKETS[feeds.market(key)]} · {plan['name']} {key} · {signal} {plan['last']} · 止损 {plan['stop']} / 目标 {plan['target']} · 模拟计划"
+                self.app.log(
+                    plan["day"], "scan82-" + key + "-" + plan["phase"], msg, dt
+                )
+            if before != plan["phase"]:
+                changed = True
+        if changed:
+            self.app.put("market82", self.results)
+            self.revision += 1

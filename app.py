@@ -24,6 +24,7 @@ import inspection
 import research
 import sources
 import strategy
+import universe
 from updater import channel, ROOT
 from config import CONFIG
 from execution import phase
@@ -252,6 +253,7 @@ def live_plan(p, t, q, h, first, *, record=False):
 
 store = Store(db)
 desk = daybook.Desk(sys.modules[__name__])
+scanner = universe.Scanner(sys.modules[__name__])
 aux = {}
 status = {}
 report_lock = asyncio.Lock()
@@ -558,7 +560,14 @@ async def refresh(client):
     async with lock:
         keys = codes() + ["sh000300"]
         opened = {m: active(m, now()) for m in ("CN", "US", "HK")}
-        data = await providers.poll(client, keys, opened, get("preference", "auto"))
+        watchlist = list(
+            dict.fromkeys(keys + [p["code"] for p in scanner.active_plans(now())])
+        )
+        data = await providers.poll(
+            client, watchlist, opened, get("preference", "auto")
+        )
+        scanner.observe(data, now())
+        data = {k: v for k, v in data.items() if k in keys}
         dt = now()
         t = hhmm(dt)
         day = dt.strftime("%Y%m%d")
@@ -916,6 +925,7 @@ async def lifespan(app):
             asyncio.create_task(job(c))
             for job in (watch, aux_watch, desk.loop, desk.capital.loop, background)
         ]
+        tasks.extend(asyncio.create_task(scanner.loop(c, m)) for m in universe.MARKETS)
         tasks.append(asyncio.create_task(channel.periodic()))
         yield
         for job in tasks:
@@ -1051,6 +1061,11 @@ async def playback(i: int, day: str = "sample"):
     )
 
 
+@app.post("/api/scan/{m}")
+async def rescan_market(m: str):
+    return scanner.request(m)
+
+
 @app.get("/api/state")
 async def state():
     dt = now()
@@ -1110,6 +1125,7 @@ async def state():
         **s,
         planRev=desk.rev,
         handbook=desk.view(dt),
+        universe=scanner.view(),
         radar=[],
         trend=get("trend", "classic"),
         trendRule=strategy.PROFILES[get("trend", "classic")][1],
@@ -1488,6 +1504,7 @@ async def tick():
         "build": "MoneyEarn-" + CONFIG["version"],
         "revision": scan["revision"],
         "planRev": desk.rev,
+        "universe": scanner.revision,
         "stamp": snapshot.get("stamp"),
         "old": snapshot.get("offline", True),
         "last": db.execute("select max(id) from alerts").fetchone()[0] or 0,

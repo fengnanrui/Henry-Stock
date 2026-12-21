@@ -6,7 +6,7 @@ import java.util.Set;
 import javax.net.ssl.HttpsURLConnection;
 
 public final class Feed {
-    static final Set<String> SOURCES=Set.of("proxy.finance.qq.com","stock.quote.stockstar.com","www.legulegu.com","vip.stock.finance.sina.com.cn","hq.sinajs.cn","qt.gtimg.cn","web.ifzq.gtimg.cn","money.finance.sina.com.cn","query1.finance.yahoo.com","push2.eastmoney.com","push2his.eastmoney.com","push2ex.eastmoney.com");
+    static final Set<String> SOURCES=Set.of("www.hkex.com.hk","www.nasdaqtrader.com","proxy.finance.qq.com","stock.quote.stockstar.com","www.legulegu.com","vip.stock.finance.sina.com.cn","hq.sinajs.cn","qt.gtimg.cn","web.ifzq.gtimg.cn","money.finance.sina.com.cn","query1.finance.yahoo.com","push2.eastmoney.com","push2his.eastmoney.com","push2ex.eastmoney.com");
     public static byte[] read(String url,String referer,int timeout) throws IOException {
         URL u=new URL(url);
         if(!"https".equals(u.getProtocol())||!SOURCES.contains(u.getHost())||u.getPort()!=-1)throw new IOException();
