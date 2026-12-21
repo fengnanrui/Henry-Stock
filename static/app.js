@@ -632,6 +632,7 @@ async function start() {
       if (
         S?.planRev === tick.planRev &&
         S?.universe?.rev === tick.universe &&
+        S?.v1?.rev === tick.v1rev &&
         S?.stamp === tick.stamp &&
         tick.old === false &&
         tick.revision === S.inspection?.revision &&

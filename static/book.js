@@ -672,7 +672,7 @@ function render7() {
   }
   page.innerHTML =
     '<div class="book70">' +
-    { 0: monitor7, 1: stocks7, 2: plan7, 6: research7, 10: front7 }[tab](b) +
+    strategyView(() => ({ 0: monitor7, 1: stocks7, 2: plan7, 6: research7, 10: front7 }[tab](b))) +
     "</div>";
 }
 

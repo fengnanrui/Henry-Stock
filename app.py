@@ -19,6 +19,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import adapter
 import daybook
+import dual as comparison
 import inspection
 import research
 import sources
@@ -265,6 +266,7 @@ def live_plan(p, t, q, h, first, *, record=False):
 store = Store(db)
 desk = daybook.Desk(sys.modules[__name__])
 scanner = universe.Scanner(sys.modules[__name__])
+dual = comparison.Engine(sys.modules[__name__])
 aux = {}
 status = {}
 report_lock = asyncio.Lock()
@@ -961,7 +963,14 @@ async def lifespan(app):
         wake.clear()
         tasks = [
             asyncio.create_task(job(c))
-            for job in (watch, aux_watch, desk.loop, desk.capital.loop, background)
+            for job in (
+                watch,
+                aux_watch,
+                desk.loop,
+                desk.capital.loop,
+                background,
+                dual.loop,
+            )
         ]
         tasks.extend(asyncio.create_task(scanner.loop(c, m)) for m in universe.MARKETS)
         tasks.append(asyncio.create_task(channel.periodic()))
@@ -1104,6 +1113,23 @@ async def rescan_market(m: str):
     return scanner.request(m)
 
 
+@app.post("/api/v1/ack/{day}/{idx}")
+async def v1_ack(day: str, idx: int):
+    if not dual.acknowledge(day, idx):
+        fail("提醒已过期")
+    return True
+
+
+@app.post("/api/v1/leader/{day}/{code}")
+async def v1_leader(day: str, code: str):
+    if day != dual.s.get("day") or code not in dual.facts.get("pool", {}):
+        fail("股票不在当日财务池")
+    leaders = set(dual.s["leaders"])
+    leaders.symmetric_difference_update({code})
+    dual.save(dict(dual.s, leaders=sorted(leaders)))
+    return True
+
+
 @app.get("/api/state")
 async def state():
     dt = now()
@@ -1164,6 +1190,7 @@ async def state():
         planRev=desk.rev,
         handbook=desk.view(dt),
         universe=scanner.view(),
+        v1=dual.view(),
         radar=[],
         trend=get("trend", "classic"),
         trendRule=strategy.PROFILES[get("trend", "classic")][1],
@@ -1561,6 +1588,7 @@ async def tick():
         "revision": scan["revision"],
         "planRev": desk.rev,
         "universe": scanner.revision,
+        "v1rev": dual.rev,
         "stamp": snapshot.get("stamp"),
         "old": snapshot.get("offline", True),
         "last": db.execute("select max(id) from alerts").fetchone()[0] or 0,

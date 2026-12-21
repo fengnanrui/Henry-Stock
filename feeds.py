@@ -174,6 +174,7 @@ def quotes(raw, codes):
                 "ticker": a[2],
                 "market": m,
                 "px": px,
+                "floatCap": number(a[44]) if m == "CN" and len(a) > 44 else None,
                 "cap": number(a[45]) if m == "CN" and len(a) > 45 else None,
                 "open": number(a[5]),
                 "hi": number(a[33]),

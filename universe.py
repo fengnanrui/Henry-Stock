@@ -467,6 +467,8 @@ class Scanner:
                 rejected[reason] = rejected.get(reason, 0) + 1
                 if rejected[reason] <= 5:
                     samples.setdefault(reason, []).append(code)
+        if m == "CN" and hasattr(self.app, "dual"):
+            self.app.dual.observe(rows, basis, now, len(keys))
         ranked = sorted(
             [s for x in good if (s := screen(x))],
             key=lambda x: (-x["score"], x["code"]),

@@ -18,7 +18,7 @@ BOOK = {
 }
 
 CONFIG = {
-    "version": "8.4",
+    "version": "8.4.1",
     "book": BOOK,
     "industry": dict(
         zip(
