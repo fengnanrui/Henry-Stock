@@ -302,7 +302,11 @@ def test_closed_gap_checks_all_missing_codes_and_resets_on_open(monkeypatch):
     good = keys[-1]
 
     async def partial(*args):
-        stamp = dt if feeds.active("HK", dt) else dt - timedelta(days=3)
+        stamp = (
+            dt
+            if feeds.active("HK", dt)
+            else (dt - timedelta(days=3)).replace(hour=16, minute=0)
+        )
         return {good: quote("HK", stamp) | {"code": good}}
 
     monkeypatch.setattr(u, "quotes", partial)
@@ -324,3 +328,209 @@ def test_conflicting_quote_only_has_one_exclusion_reason():
     row = quote("US", dt) | {"conflict": True, "volume": 0}
     assert u.reject(row, DAY, dt) == "conflict"
     assert not u.valid(row, DAY, dt)
+
+
+@pytest.fixture
+def isolated(monkeypatch):
+    import app
+
+    db = sqlite3.connect(":memory:")
+    db.executescript("""
+        create table alerts(id integer primary key, day text,k text,stamp text,msg text,unique(day,k));
+        create table settings(k text primary key,v text);
+        create table evidence(id integer,level text);
+    """)
+    monkeypatch.setattr(app, "db", db)
+    yield app
+    db.close()
+
+
+@pytest.mark.parametrize("m", SYMBOLS)
+def test_restart_watermark_and_atomic_failure(m, isolated):
+    app = isolated
+    dt = tick(m)
+    p = u.make_plan(u.screen(quote(m, dt)), DAY, dt)
+    key = p["code"]
+    app.put("market82", {m: dict(day=DAY, plans=[p])})
+    s = u.Scanner(app)
+    later = dt + timedelta(seconds=12)
+    s.observe({key: quote(m, later)}, later)
+    s = u.Scanner(app)
+    s.observe({key: quote(m, later - timedelta(seconds=2), p["entry"])}, later)
+    assert not app.logrows()
+    app.db.execute(
+        "create trigger interrupted before insert on alerts begin select raise(abort,'interrupted'); end"
+    )
+    t = later + timedelta(seconds=2)
+    buy = {key: quote(m, t, p["entry"])}
+    with pytest.raises(sqlite3.IntegrityError):
+        s.observe(buy, t)
+    assert s.results == app.get("market82")
+    assert s.results[m]["plans"][0]["phase"] == "watch" and not app.logrows()
+    app.db.execute("drop trigger interrupted")
+    s.observe(buy, t)
+    s = u.Scanner(app)
+    t += timedelta(seconds=1)
+    s.observe({key: quote(m, t, p["stop"])}, t)
+    assert len(app.logrows()) == 2 and not s.results[m]["plans"]
+    assert s.results[m]["ended"][0]["phase"] == "stop" and s.wakes[m].is_set()
+
+
+@pytest.mark.parametrize(
+    "m,prefix", [("CN", "sh60000"), ("HK", "hk0000"), ("US", "usXYZ")]
+)
+def test_rotate_slots_without_reentry_or_trigger_drift(
+    monkeypatch, isolated, m, prefix
+):
+    app = isolated
+    dt = tick(m)
+    keys = [prefix + (chr(65 + i) if m == "US" else str(i)) for i in range(10)]
+    app.put("directory82-" + m, dict(date=DAY, keys=keys))
+    monkeypatch.setattr(app, "now", lambda: dt)
+    s = u.Scanner(app)
+
+    async def batch(c, group, status):
+        return {k: dict(quote(m, dt), code=k) for k in group}
+
+    monkeypatch.setattr(u, "quotes", batch)
+    asyncio.run(s.scan(None, m))
+    original = s.results[m]["plans"][0]
+    dt += timedelta(seconds=5)
+    s.observe(
+        {
+            k: dict(quote(m, dt, original["entry"] if k == keys[0] else 9), code=k)
+            for k in keys[:5]
+        },
+        dt,
+    )
+    assert s.wakes[m].is_set()
+    dt += timedelta(minutes=5)
+    s = u.Scanner(app)
+    asyncio.run(s.scan(None, m))
+    r = s.results[m]
+    assert [p["code"] for p in r["plans"]] == [keys[0], *keys[5:9]]
+    assert r["plans"][0]["phase"] == "triggered"
+    assert all(
+        r["plans"][0][k] == original[k] for k in ("entry", "stop", "target", "created")
+    )
+    assert r["waiting"] == 1 and len(r["ended"]) == 4
+    dt += timedelta(seconds=2)
+    s.observe({k: dict(quote(m, dt, 9), code=k) for k in keys}, dt)
+    asyncio.run(s.scan(None, m))
+    assert [p["code"] for p in s.results[m]["plans"]] == [keys[-1]]
+    assert len(s.results[m]["ended"]) == 9
+
+
+@pytest.mark.parametrize("market", SYMBOLS)
+def test_close_snapshot_required(market):
+    dt = tick(market)
+    closing = u.close_time(market, DAY).astimezone(feeds.CN)
+    after = closing + timedelta(hours=2)
+    assert u.reject(quote(market, dt), DAY, after) == "unclosed"
+    assert not u.reject(quote(market, closing), DAY, after)
+    late = quote(market, closing + timedelta(minutes=90))
+    assert u.valid(late, DAY, after) == (market == "CN")
+
+
+def test_early_close_and_next_day_migration(isolated):
+    app = isolated
+    dt = datetime.fromisoformat("2026-12-24T13:00").replace(tzinfo=feeds.NY)
+    assert u.close_time("US", "2026-12-24") == dt
+    day = "2026-12-28"
+    stale = u.make_plan(u.screen(quote("US", dt - timedelta(hours=2))), day, dt)
+    good = u.make_plan(u.screen(quote("US", dt)), day, dt)
+    app.put("market82", {"US": dict(day=day, plans=[stale, good])})
+    assert u.Scanner(app).results["US"]["plans"] == [good]
+
+
+@pytest.mark.parametrize("age,recover", [(21, True), (1440, True), (1, False)])
+def test_quality_repair(monkeypatch, age, recover):
+    from unittest.mock import AsyncMock
+
+    dt = tick("CN")
+    key = SYMBOLS["CN"]
+    monkeypatch.setattr(
+        u.feeds, "quotes", lambda *a: {key: quote("CN", dt - timedelta(minutes=age))}
+    )
+    alt = AsyncMock(return_value={key: quote("CN", dt)})
+    monkeypatch.setattr(u.sources, "pull", alt)
+    status = {"asOf": dt.isoformat()}
+
+    async def get():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200))
+        ) as c:
+            return await u.quotes(c, [key], status)
+
+    rows = asyncio.run(get())
+    assert alt.await_count == int(recover) == status["secondary"]
+    assert u.valid(rows[key], DAY, dt)
+
+
+def test_mobile_delivery_and_backlog(isolated, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "handset", Path("android/src/main/python/handset.py")
+    )
+    handset = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(handset)
+    app = isolated
+    dt = tick("CN")
+    monkeypatch.setattr(app, "now", lambda: dt)
+    state = dict(last=0, pending=0)
+    calls = []
+
+    def push(i, text):
+        calls.append((i, text))
+        return len(calls) > 1
+
+    callback = SimpleNamespace(push=push)
+    for i in range(101):
+        app.log(DAY, str(i), str(i), dt)
+    assert [x[0] for x in asyncio.run(app.alert_page(100, 101))] == [101]
+    assert len(asyncio.run(app.older_alerts(101))) == 100
+    asyncio.run(handset.deliver(app, callback, state))
+    assert app.get("alertDelivery") == dict(last=0, pending=101)
+    state = app.get("alertDelivery")
+    asyncio.run(handset.deliver(app, callback, state))
+    asyncio.run(handset.deliver(app, callback, state))
+    assert (
+        state == dict(last=101, pending=0)
+        and len(calls) == 2
+        and "101 条" in calls[-1][1]
+    )
+    app.log(DAY, "scan82-usT-triggered", "buy", dt)
+    app.log(DAY, "scan82-usT-stop", "sell", dt)
+    asyncio.run(handset.deliver(app, callback, state))
+    assert calls[-1] == (103, "sell") and len(calls) == 3
+
+
+def test_old_intraday_batch_cannot_take_tomorrows_slots(monkeypatch, isolated):
+    app = isolated
+    t = tick("CN").replace(hour=15, minute=1)
+    keys = [f"sh60000{i}" for i in range(10)]
+    app.put("directory82-CN", dict(date=DAY, keys=keys))
+    monkeypatch.setattr(app, "now", lambda: t)
+    s = u.Scanner(app)
+    stamp = tick("CN")
+
+    async def batch(*args):
+        return {
+            k: dict(
+                quote("CN", stamp),
+                code=k,
+                change=4 if (j < 5) == (stamp.hour < 15) else 0,
+            )
+            for j, k in enumerate(keys)
+        }
+
+    monkeypatch.setattr(u, "quotes", batch)
+    asyncio.run(s.scan(None, "CN"))
+    r = s.results["CN"]
+    assert r["rejected"] == {"unclosed": 10} and not r["plans"]
+    stamp = t.replace(minute=0)
+    asyncio.run(s.scan(None, "CN"))
+    r = s.results["CN"]
+    assert r["day"] == "2026-12-22" and [p["code"] for p in r["plans"]] == keys[5:]

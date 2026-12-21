@@ -129,9 +129,12 @@ function questions7(b) {
   );
 }
 function active7(b) {
-  return b.actions.length
+  const stale=b.risk?.positions?.filter(p=>p.fresh===false).map(p=>esc(p.code))||[];
+  const warning = (S.opened.CN&&b.risk?.indexOK===false?'<p class="banner warn">指数报价异常 · 暂停新开仓，独立核验持仓价格。</p>':"")+
+    (stale.length?`<p class="banner warn">持仓报价失效，暂不能核验止损 · ${stale.join("、")}</p>`:"");
+  return warning + (b.actions.length
     ? `<section class="alerts70"><div class="row"><b>分支与执行窗口　${b.branch} · ${b.phase}</b>${nav7("信号记录", 4)}</div>${b.actions.map((x) => `<article><b>${esc(x.name)}　${x.side === "buy" ? "买入" : x.side === "watch" ? "观察" : "卖出"} · ${x.why}</b><p>现价 ${fmt(x.px)}　止损 ${fmt(x.stop)}　目标 ${fmt(x.goal)}　${x.qty ? x.qty + " 股" : x.side === "watch" ? "自定条件 · 无模拟持仓" : "T+1 暂不可卖"}</p>${x.blocked ? esc(x.blocked) : ""}${x.qty ? button7("模拟核对", "order('" + x.code + "','" + x.side + "')") : ""} ${x.ack ? tag("已读") : button7("停止本次提醒", "act7({kind:'ack',id:'" + x.id + "'})", "primary")}</article>`).join("")}</section>`
-    : "";
+    : "");
 }
 const verified7 = (x) => x.confirmed && !S.old;
 function picks7(b, items) {
@@ -684,10 +687,11 @@ async function refresh82(){
   toast(ok?"已启动全量扫描":"正在扫描或距上次请求不足 30 秒");
   await sync(); update();
 }
-function details82(i){
-  const m=venue82,r=S.universe.markets[m],p=r.plans[i];
-  const active=S.opened[m] && fresh82(p);
-  dlg.innerHTML=`<div class="row"><h2>${esc(p.name)}　${esc(p.code)}</h2>${button7("关闭","dlg.close()")}</div>
+function details82(i,ended=false){
+  const m=venue82,r=S.universe.markets[m],p=(ended?r.ended:r.plans)[i];
+  if(!p)return;
+  const active=!ended && S.opened[m] && fresh82(p);
+  dlg.innerHTML=`<div class="row" data-live-plan="${esc(p.code)}" data-session="${p.day}"><h2>${esc(p.name)}　${esc(p.code)}</h2>${button7("关闭","dlg.close()")}</div>
   <p>${markets[m]} · ${p.day} · ${phases82[p.phase]} · ${currency82[m]}</p>
   <div class="tiles70 levels82">${tile7("突破",p.entry)}${tile7("止损",p.stop)}${tile7("止盈",p.target)}</div>
   <h3>入选依据 · ${p.score} 分</h3>
@@ -699,9 +703,20 @@ function details82(i){
   <p>止损距离取日内价差的一半，限制在突破价的 1.5%–4%。目标距离为止损距离的两倍，阈值仅供观察。</p>
   <p class="note">${active?"近期报价 "+p.last+" · "+esc(p.provider)+" "+clock82(p.seen):"当前没有交易时段内的有效新报价"}。仅使用 30 秒内且无冲突的常规交易时段报价。各阶段仅提醒一次。未接入真实成交，卖出提醒按模拟突破记录判断，须自行核对持仓及可卖数量。</p>
   ${button7("查看信号记录","dlg.close();go(4)","link")}`;
-  dlg.showModal();
+  if(!dlg.open)dlg.showModal();
+}
+function refreshDetails82(){
+  const {livePlan,session}=dlg.querySelector("[data-live-plan]").dataset;
+  const r=S.universe.markets[venue82];
+  const top=dlg.scrollTop;
+  const index = a => a?.findIndex(p=>p.code===livePlan && p.day===session) ?? -1;
+  if(index(r.plans)>=0)details82(index(r.plans));
+  else if(index(r.ended)>=0)details82(index(r.ended),true);
+  else {dlg.close();toast("该计划已结束，交易日或收盘快照已更新");}
+  dlg.scrollTop=top;
 }
 const rejection82 = {
+  unclosed:"未确认收盘",
   date:"非基准日", idle:"无有效成交量或成交额", stale:"超过 20 分钟",
   ahead:"时间超前", conflict:"跨源冲突"
 };
@@ -723,7 +738,7 @@ function world82(mode){
     return `<button class="${k===m?"here82":""}" onclick="select82('${k}')">
       <b>${markets[k]}</b><small>${S.opened[k]?"盘中":"休市"}</small>
       <strong>${p?(p.total?p.read+" / "+p.total:"读取目录"):d?d.read+" / "+d.total:"等待扫描"}</strong>
-      <small>${u.errors[k]?"等待重试":p?"扫描中":d?d.plans.length+" 份计划 · 缺 "+d.missing:"自动启动"}</small></button>`
+      <small>${u.errors[k]?"等待重试":p?"扫描中":d?d.plans.length+" 监测 · 缺 "+d.missing:"自动启动"}</small></button>`
   }).join("");
   let body=`<div class="markets82">${tabs}</div>`;
   if(u.errors[m])body+=`<p class="banner warn">${esc(u.errors[m])}</p>`;
@@ -742,7 +757,11 @@ function world82(mode){
       const reasons=Object.entries(r.rejected||{}).map(([k,n])=>`<span>${esc(rejection82[k]||k)} ${n}</span>`);
       if(reasons.length)body+=`<div class="exclusions82"><div>${reasons.join("")}</div>${button7("查看示例","exclusions82()","link")}</div>`;
     }
-    const cards=r.plans.slice(0,home?2:5).map((p,i)=>`
+    const watching = r.plans.filter(p=>p.phase==="watch").length;
+    const ended = r.ended||[];
+    body+=`<div class="flow84"><span>待突破 <b>${watching}</b></span><span>跟踪退出 <b>${r.plans.length-watching}</b></span><span>候补 <b>${r.waiting||0}</b></span><span>已结束 <b>${ended.length}</b></span></div>`;
+    if(r.repair)body+=`<p class="note">待核验 ${r.repair} 只 · 已补回 ${r.recovered||0} 只${r.deferred?" · 待重试 "+r.deferred+" 只":""}</p>`;
+    const cards=r.plans.map((p,i)=>({p,i})).sort((a,b)=>Number(b.p.phase==="triggered")-Number(a.p.phase==="triggered")).slice(0,home?2:5).map(({p,i})=>`
       <button class="plan82" onclick="details82(${i})">
         <span><b>${esc(p.name)}</b><small>${esc(p.code)} · ${p.score} 分</small></span>
         <span class="break82">${p.entry}<small>突破</small></span>
@@ -752,7 +771,9 @@ function world82(mode){
       </button>`).join("");
     body+=`<div class="row heading82"><b>${r.day}　突破观察计划</b><small>${currency82[m]} · 当地交易日</small></div>
      <div class="plans82">${cards||'<p class="note">暂无符合条件的计划，等待下一轮扫描。</p>'}</div>`;
-    if(!home)body+=`<p class="note">每市按首次有效排名自动生成最多 5 份计划，日内固定，收盘后换至下一交易日。点计划查看入选依据。盘中仅用 30 秒内报价提醒，延迟行情可能无法触发。${phone?"请开启后台监测并允许通知。":"请保持页面打开并允许通知。"}</p>`;
+    if(ended.length)body+=`<h3>最近结束 · 当日不再入选</h3><div class="ended84">${ended.slice(home?-2:-5).reverse().map((p,i)=>`<button class="link" onclick="details82(${ended.length-1-i},true)">${esc(p.name)} · ${phases82[p.phase]} · ${clock82(p.seen).slice(-8)}</button>`).join("")}</div>`;
+    if(!home&&r.nextUp?.length)body+=`<p class="note">候补前列 · ${r.nextUp.map(x=>esc(x.name)+" "+x.score).join("　")}<br>空位出现后重新扫描，按最新排名补位。</p>`;
+    if(!home)body+=`<p class="note">每市同时最多监测 5 份，原计划价位固定。失效、止盈或止损后自动补位，收盘后核对收盘快照生成次日计划。点计划查看入选依据。盘中仅用 30 秒内报价提醒，延迟行情可能无法触发。${phone?"请开启后台监测并允许通知。":"请保持页面打开并允许通知。"}</p>`;
     if(mode==="stocks")body+=`<h3>本轮强势榜</h3><p class="note">盘中约每 5 分钟重扫。涨幅 1% 至不足 9%，股价至少 1，日内位置 ≥65%，成交额至少 ${{CN:"1 亿元",HK:"3,000 万港元",US:"5,000 万美元"}[m]}。按日内位置、涨幅和成交额综合打分。榜单变化不改已生成的触发价。</p>${table("标的 涨幅 日内位置 得分",r.leaders.map(x=>row(esc(x.name)+"<br><small>"+esc(x.code)+"</small>",pct(x.change),x.strength+"%",x.score)).join(""))}`;
   }
   return box7(mode==="plan"?"三地自动计划":"全市场选股",`<div class="world82">${body}<p class="note">独立模拟观察，不修改 A 股竞价定档或自动下单。</p></div>`,

@@ -32,6 +32,58 @@ def visible(value):
     foreground = value
 
 
+async def deliver(app, callback, state):
+    """Advance the durable cursor only after Android accepts the post."""
+    latest = (await app.tick())["last"]
+    if latest <= state["last"]:
+        return
+    rows = await app.alert_page(state["last"], latest)
+    if not rows:
+        return
+    from datetime import datetime
+
+    now = app.now()
+    try:
+        stamp = datetime.fromisoformat(
+            str(now.year) + "-" + rows[0][1].replace(" ", "T")
+        ).replace(tzinfo=now.tzinfo)
+        delayed = state["pending"] or not 0 <= (now - stamp).total_seconds() <= 30
+    except ValueError:
+        delayed = True
+    if delayed or len(rows) > 8:
+        count = app.db.execute(
+            "select count(*) from alerts where id>? and id<=?", (state["last"], latest)
+        ).fetchone()[0]
+        rows = [
+            (latest, "", f"已恢复同步 · {count} 条历史信号，请打开信号记录核对最新状态")
+        ]
+    else:
+        # Only present the final phase of each plan within one poll.
+        latest_by_key = {
+            k.rsplit("-", 1)[0]: i for i, _, _, k in rows if k.startswith("scan82-")
+        }
+        rows = [
+            (i, t, msg)
+            for i, t, msg, k in rows
+            if not k.startswith("scan82-") or latest_by_key[k.rsplit("-", 1)[0]] == i
+        ]
+    for ident, _, msg in rows:
+        try:
+            accepted = callback.push(int(ident), str(msg))
+        except Exception:  # noqa: BLE001 -- a Java posting failure must not stop the engine
+            accepted = False
+        if not accepted:
+            pending = app.db.execute(
+                "select count(*) from alerts where id>?", (state["last"],)
+            ).fetchone()[0]
+            if pending != state["pending"]:
+                state["pending"] = pending
+                app.put("alertDelivery", state)
+            break
+        state.update(last=ident, pending=0)
+        app.put("alertDelivery", state)
+
+
 async def run(legacy, callback):
     global client
     import httpx
@@ -70,17 +122,17 @@ async def run(legacy, callback):
         transport=httpx.ASGITransport(app=app.app), base_url="http://localhost"
     ) as http:
         client = http
-        last = (await app.tick())["last"]
+        delivery = app.get("alertDelivery")
+        if delivery is None:
+            delivery = {"last": (await app.tick())["last"], "pending": 0}
+            app.put("alertDelivery", delivery)
         ready.set()
         while True:
             if foreground:
                 async with app.lifespan(app.app):
                     available.set()
                     while foreground:
-                        for record in reversed(app.logrows()):
-                            if record[0] > last:
-                                last = record[0]
-                                callback.push(int(last), str(record[2]))
+                        await deliver(app, callback, delivery)
                         await asyncio.sleep(0.85)
                     available.clear()
             await asyncio.sleep(0.25)

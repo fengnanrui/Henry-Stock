@@ -8,7 +8,7 @@ import re
 import time
 import xml.etree.ElementTree as XML
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import httpx
 import feeds
@@ -138,7 +138,20 @@ def session(m, dt):
     return str(basis.date()), str(target.date())
 
 
-def reject(row, basis, dt, opened=None):
+def close_time(m, basis):
+    cal = feeds.calendar(m)
+    return cal.session_close(cal.date_to_session(basis))
+
+
+def closing_quote(m, stamp, close):
+    # Mainland snapshots often carry a 16:15 or 16:30 publication stamp.
+    # Never accept a prior intraday print or an extended-hours US price.
+    published = datetime.fromisoformat(stamp)
+    lag = (published - close).total_seconds()
+    return 0 <= lag <= (7200 if m == "CN" else 900)
+
+
+def reject(row, basis, dt, opened=None, close=None):
     """Return one reason per received quote so coverage totals reconcile."""
     if not row or row["stamp"][:10] != basis:
         return "date"
@@ -153,7 +166,14 @@ def reject(row, basis, dt, opened=None):
     # A delayed snapshot can be used for ranking, never for a live alert.
     if opened is None:
         opened = feeds.active(row["market"], dt)
-    if opened and age > 1200:
+    if not opened:
+        if close is None:
+            close = close_time(row["market"], basis)
+        if dt >= close:
+            if not closing_quote(row["market"], row["stamp"], close):
+                return "unclosed"
+            return None
+    if age > 1200:
         return "stale"
 
 
@@ -205,6 +225,7 @@ def screen(row):
 
 async def quotes(client, keys, progress):
     rows = {}
+    started = time.monotonic()
 
     async def batch(group):
         symbols = ["r_" + k if k.startswith("hk") else k for k in group]
@@ -236,15 +257,58 @@ async def quotes(client, keys, progress):
         await run(missing, 80)
     # The second provider uses different symbols and batch limits.
     remaining = [k for k in missing if k not in rows]
+    before = len(rows)
+    now = (
+        datetime.fromisoformat(progress["asOf"])
+        if "asOf" in progress
+        else datetime.now(feeds.CN)
+    )
+    m = feeds.market(keys[0]) if keys else None
+    if not m:
+        progress["secondary"] = 0
+        return rows
+    basis, _ = session(m, now)
+    opened = feeds.active(m, now)
+    close = close_time(m, basis)
+
+    def reason(row):
+        current = (
+            now + timedelta(seconds=time.monotonic() - started)
+            if "asOf" in progress
+            else datetime.now(feeds.CN)
+        )
+        return reject(row, basis, current, opened, close)
+
+    # Keep missing codes first. Don't retry suspended stocks or erase conflicts.
+    repair = [k for k, r in rows.items() if reason(r) in ("date", "stale", "unclosed")]
+    if repair:
+        progress["repair"] = len(repair)
+        remaining.extend(repair)
+    recovered = 0
+    # Reserve time for ranking when a whole provider is delayed.
+    deadline = time.monotonic() + 45
     for i in range(0, len(remaining), 100):
+        if time.monotonic() >= deadline:
+            progress["deferred"] = len(remaining) - i
+            break
         try:
             more = await sources.pull(client, "sina", remaining[i : i + 100])
         except (httpx.HTTPError, TimeoutError, OSError, ValueError):
             more = {}
-        rows.update(more)
+        for k in remaining[i : i + 100]:
+            row = more.get(k)
+            if not row or row.get("code") != k or row.get("market") != m:
+                continue
+            if k in rows and reason(row) is not None:
+                continue
+            if k in rows:
+                recovered += 1
+            rows[k] = row
         progress["read"] = len(rows)
         await asyncio.sleep(0.2)
-    progress["secondary"] = len(rows) - (len(keys) - len(remaining))
+    progress["secondary"] = len(rows) - before + recovered
+    if recovered:
+        progress["recovered"] = recovered
     return rows
 
 
@@ -307,6 +371,35 @@ class Scanner:
     def __init__(self, app):
         self.app = app
         self.results = app.get("market82", {})
+        # Upgrade the previous in-place list before the first poll, including
+        # when the directory is temporarily unavailable on restart.
+        for market, record in self.results.items():
+            if "ended" in record:
+                continue
+            live, ended = [], []
+            for plan in record.get("plans", []):
+                if plan["phase"] not in ("watch", "triggered"):
+                    ended.append(plan)
+                elif (
+                    plan["phase"] == "watch"
+                    and plan.get("stamp", "")[:10] < plan["day"]
+                ):
+                    try:
+                        basis = str(
+                            feeds.calendar(market).previous_session(plan["day"]).date()
+                        )
+                        confirmed = plan.get("stamp", "")[
+                            :10
+                        ] == basis and closing_quote(
+                            market, plan["stamp"], close_time(market, basis)
+                        )
+                    except (ValueError, IndexError):
+                        confirmed = False
+                    if confirmed:
+                        live.append(plan)
+                else:
+                    live.append(plan)
+            record.update(plans=live, ended=ended)
         self.progress = {}
         self.errors = {}
         self.wakes = {m: asyncio.Event() for m in MARKETS}
@@ -352,6 +445,8 @@ class Scanner:
         keys = cache["keys"]
         status["total"] = len(keys)
         quote_start = self.app.now()
+        status["asOf"] = quote_start.isoformat()
+
         async with asyncio.timeout(180):
             rows = await quotes(c, keys, status)
         now = self.app.now()
@@ -362,9 +457,10 @@ class Scanner:
             self.wakes[m].set()
             return
         opened = feeds.active(m, now)
+        close = close_time(m, basis)
         good, rejected, samples = [], {}, {}
         for code, row in rows.items():
-            reason = reject(row, basis, now, opened)
+            reason = reject(row, basis, now, opened, close)
             if reason is None:
                 good.append(row)
             else:
@@ -376,15 +472,31 @@ class Scanner:
             key=lambda x: (-x["score"], x["code"]),
         )
         old = self.results.get(m, {})
-        # A plan is fixed for its session. Refreshing the ranking must not
-        # chase a rising trigger or discard a live exit alert.
-        plans = [p for p in old.get("plans", []) if p["day"] == target]
-        held = {x["code"] for x in plans}
+        # Lock active thresholds, not empty slots. Keep completed names out
+        # of the same session even when the leaderboard rotates back.
+        prior = [p for p in old.get("plans", []) if p["day"] == target]
+        ended = list(old.get("ended", [])) if old.get("day") == target else []
+        plans = []
+        for p in prior:
+            if p["phase"] not in ("watch", "triggered"):
+                ended.append(p)
+            elif (
+                target != basis
+                and p["phase"] == "watch"
+                and not closing_quote(m, p["stamp"], close)
+            ):
+                # Discard unconfirmed next-day seeds inherited from 8.3.
+                continue
+            else:
+                plans.append(p)
+        held = {x["code"] for x in plans + ended}
         for x in ranked:
             if len(plans) >= 5:
                 break
             if x["code"] not in held:
                 plans.append(make_plan(x, target, now))
+                held.add(x["code"])
+        waiting = [x for x in ranked if x["code"] not in held]
         missing = set(keys) - rows.keys()
         cached = cache["date"] != local_day
         # Compare the entire gap, not just the first 25 codes shown in the UI.
@@ -395,7 +507,7 @@ class Scanner:
             if self.gaps.get(m) == gap:
                 rounds += old.get("gapRounds", 0)
         self.gaps[m] = gap
-        self.results[m] = dict(
+        result = dict(
             at=now.isoformat(),
             day=target,
             basis=basis,
@@ -414,8 +526,16 @@ class Scanner:
             count=len(ranked),
             leaders=ranked[:10],
             plans=plans,
+            ended=ended,
+            waiting=len(waiting),
+            nextUp=waiting[:5],
+            repair=status.get("repair", 0),
+            recovered=status.get("recovered", 0),
+            deferred=status.get("deferred", 0),
         )
-        self.app.put("market82", self.results)
+        updated = self.results | {m: result}
+        self.app.put("market82", updated)
+        self.results = updated
         self.errors.pop(m, None)
 
     def pace(self, m):
@@ -471,18 +591,44 @@ class Scanner:
                     yield p
 
     def observe(self, rows, dt):
-        changed = False
-        for plan in self.active_plans(dt):
+        changes = {}
+        events = []
+        wake = set()
+        for original in self.active_plans(dt):
+            plan = original.copy()
             key = plan["code"]
-            before = plan["phase"]
             signal = advance(plan, rows.get(key), dt)
+            if plan == original:
+                continue
+            market = feeds.market(key)
+            changes.setdefault(market, {})[key] = plan
             if signal:
-                msg = f"{MARKETS[feeds.market(key)]} · {plan['name']} {key} · {signal} {plan['last']} · 止损 {plan['stop']} / 目标 {plan['target']} · 模拟计划"
-                self.app.log(
-                    plan["day"], "scan82-" + key + "-" + plan["phase"], msg, dt
+                msg = f"{MARKETS[market]} · {plan['name']} {key} · {signal} {plan['last']} · 止损 {plan['stop']} / 目标 {plan['target']} · 模拟计划"
+                events.append(
+                    (
+                        plan["day"],
+                        "scan82-" + key + "-" + plan["phase"],
+                        dt.strftime("%m-%d %H:%M:%S"),
+                        msg,
+                    )
                 )
-            if before != plan["phase"]:
-                changed = True
-        if changed:
-            self.app.put("market82", self.results)
-            self.revision += 1
+        if not changes:
+            return
+        updated = self.results.copy()
+        for m, updates in changes.items():
+            record = self.results[m]
+            plans = []
+            ended = list(record.get("ended", []))
+            for p in record["plans"]:
+                p = updates.get(p["code"], p)
+                if p["phase"] in ("watch", "triggered"):
+                    plans.append(p)
+                else:
+                    ended.append(p)
+                    wake.add(m)
+            updated[m] = dict(record, plans=plans, ended=ended)
+        self.app.commit_scan(updated, events)
+        self.results = updated
+        self.revision += 1
+        for m in wake:
+            self.wakes[m].set()

@@ -331,7 +331,7 @@ class Desk:
         rows = {} if a.snapshot.get("offline", True) else a.snapshot.get("rows", {})
         sh = rows.get(SH)
         valid = live and m.fresh(sh, dt)
-        marketOpen = valid and feeds.active("CN", dt)
+        marketOpen = live and feeds.active("CN", dt)
         locked = self.lock.get("day") == day
         opening = live and t >= 925
         # Intraday cut-offs use the last completed session. A missed opening cannot be backfilled with later observations.
@@ -549,7 +549,13 @@ class Desk:
             assessment = self.lock["assessment"]
             line = self.lock["line"]
             chosen = self.lock["chosen"]
-            if marketOpen and line and sh["px"] < line and not self.lock["broken"]:
+            if (
+                marketOpen
+                and valid
+                and line
+                and sh["px"] < line
+                and not self.lock["broken"]
+            ):
                 self.lock["broken"] = True
                 self.save("lock", self.lock)
                 changed = True
@@ -576,7 +582,16 @@ class Desk:
         if typ in ("防守日", "观望日"):
             chosen = []
         actions, risk = self.actions(
-            dt, rows, lookup, chosen, levels, marketOpen, branch, cap, typ
+            dt,
+            rows,
+            lookup,
+            chosen,
+            levels,
+            marketOpen,
+            branch,
+            cap,
+            typ,
+            index_ok=valid,
         )
         plan = dict(
             **assessment,
@@ -650,7 +665,9 @@ class Desk:
 
     def exposure(self, rows):
         ac = self.a.ledger()
-        pos = {k: p for k, p in ac["pos"].items() if pulse.code(k) and p["qty"] > 0}
+        pos = {
+            k: p for k, p in sorted(ac["pos"].items()) if pulse.code(k) and p["qty"] > 0
+        }
         value, w = m.stock_risk(pos, rows)
         total = ac["cash"]["CN"] + value
         return (
@@ -660,7 +677,9 @@ class Desk:
             {k: v * 100 / total for k, v in w.items()},
         )
 
-    def actions(self, dt, rows, lookup, chosen, levels, isopen, branch, cap, kind):
+    def actions(
+        self, dt, rows, lookup, chosen, levels, isopen, branch, cap, kind, index_ok=True
+    ):
         a = self.a
         t = a.hhmm(dt)
         day = str(dt.date())
@@ -672,6 +691,8 @@ class Desk:
         details = []
         ready = True
         regular = isopen and (945 <= t < 1130 or 1300 <= t < 1450)
+        candidates = {}
+        stops_changed = False
         for k, p in pos.items():
             r = rows.get(k)
             cost = p["cost"]
@@ -694,6 +715,7 @@ class Desk:
             self.stops[k] = dict(
                 since=since, stop=stop, goal=goal, main=prior.get("main", False)
             )
+            stops_changed |= prior != self.stops[k]
             risk += weights[k] * max(0, 1 - stop / px)
             details.append(
                 dict(
@@ -702,6 +724,7 @@ class Desk:
                     goal=round(goal, 2),
                     held=held,
                     weight=round(weights[k], 3),
+                    fresh=valid,
                 )
             )
             if not regular or not valid:
@@ -727,42 +750,84 @@ class Desk:
                 held,
                 cost,
                 lost,
-                branch == "破位" and exposure > 35,
+                index_ok and branch == "破位" and exposure > 35,
             )
-            if (
-                not why
-                and t >= 1015
-                and (
-                    weights[k] > 12
-                    or groups[sector] > 25
-                    or risk > 2
-                    or kind == "防守日"
-                    and exposure > 35
+            candidates[k] = dict(
+                code=k,
+                name=r["name"],
+                why=why,
+                side="sell",
+                px=px,
+                stop=round(stop, 2),
+                goal=round(goal, 2),
+            )
+
+        # First account for independent exits. Allocate the remaining budget
+        # shortfall once, largest overweight first, with stable code ties.
+        projected = groups.copy()
+        remaining_risk, remaining_weight = risk, exposure
+
+        def priority(k):
+            sector = lookup.get(k)
+            return (
+                not candidates[k]["why"],
+                weights[k] <= 12,
+                not sector or groups[sector] <= 25,
+                -weights[k],
+                k,
+            )
+
+        for k in sorted(candidates, key=priority):
+            x = candidates[k]
+            p = pos[k]
+            available = p["qty"] - p["today"]
+            sector = lookup.get(k, "")
+            loss = max(0, 1 - self.stops[k]["stop"] / x["px"])
+            if x["why"]:
+                qty = available
+                if "冲高" in x["why"]:
+                    # A half exit is one intent, not half the remaining position
+                    # again on every fresh quote. Hard stops still take priority.
+                    clips = [
+                        f
+                        for f in fills
+                        if f["code"] == k
+                        and f["stamp"][:10] == day
+                        and f.get("rule") == "manual7-" + x["why"]
+                        and f["qty"] < 0
+                    ]
+                    if clips:
+                        left = abs(clips[0]["requested"]) - sum(
+                            abs(f["qty"]) for f in clips
+                        )
+                        if left <= 0:
+                            continue
+                        qty = min(available, left)
+                    else:
+                        qty = min(available, math.ceil(p["qty"] / 200) * 100)
+            elif t >= 1015:
+                gap = max(
+                    weights[k] - 12,
+                    projected[sector] - 25 if sector else 0,
+                    (remaining_risk - 2) / loss if loss and ready else 0,
+                    remaining_weight - 35 if index_ok and kind == "防守日" else 0,
                 )
-            ):
-                why = "减仓 · 超出预算"
-            if why:
-                available = p["qty"] - p["today"]
-                qty = (
-                    min(available, math.ceil(p["qty"] / 200) * 100)
-                    if "冲高" in why
-                    else available
+                if gap <= 1e-9:
+                    continue
+                qty = min(
+                    available,
+                    math.ceil(gap * p["qty"] / weights[k] / 100 - 1e-10) * 100,
                 )
-                actions.append(
-                    dict(
-                        code=k,
-                        name=r["name"],
-                        why=why,
-                        side="sell",
-                        qty=qty,
-                        px=px,
-                        stop=round(stop, 2),
-                        goal=round(goal, 2),
-                    )
-                )
-        if details and dt.timestamp() - getattr(self, "saved_stop", 0) > 30:
+                x["why"] = "减仓 · 超出预算"
+            else:
+                continue
+            cut = weights[k] * qty / p["qty"]
+            projected[sector] -= cut
+            remaining_weight -= cut
+            remaining_risk -= cut * loss
+            actions.append(dict(x, qty=qty))
+        if stops_changed:
             self.save("stop", self.stops)
-            self.saved_stop = dt.timestamp()
         if regular:
             for k, term in levels.items():
                 if k in pos or not m.fresh(rows.get(k), dt):
@@ -789,11 +854,13 @@ class Desk:
             nav=round(nav, 2),
             positions=details,
             ready=ready,
+            indexOK=index_ok,
         )
         actions.sort(key=lambda z: 0 if "止损" in z["why"] else 1)
         if (
             any(x["side"] == "sell" for x in actions)
             or not regular
+            or not index_ok
             or not ready
             or branch != "守住"
             or kind not in ("进攻日", "换结构日")
@@ -913,6 +980,8 @@ class Desk:
                     dt,
                 )
                 v["last"] = dt.timestamp()
+            if self.automation == day and x["qty"] and self.error:
+                x["blocked"] = "采集异常 · 条件模拟已暂停"
             if self.automation == day and x["qty"] and not self.error:
                 nonce = (
                     "manual7-"
@@ -921,21 +990,48 @@ class Desk:
                     + x["side"]
                     + ("pm" if a.hhmm(dt) >= 1300 else "am")
                 )
-                if a.db.execute(
+                if x["side"] == "sell":
+                    # One clip per distinct, strictly newer eligible quote.
+                    stamp = a.snapshot["rows"][x["code"]]["stamp"]
+                    previous = a.db.execute(
+                        "select source from fills where code=? and qty<0 order by id desc limit 1",
+                        (x["code"],),
+                    ).fetchone()
+                    if previous and datetime.fromisoformat(
+                        previous[0]
+                    ) >= datetime.fromisoformat(stamp):
+                        x["blocked"] = f"剩余 {x['qty']} 股待下一笔有效报价复核"
+                        continue
+                    nonce += "-" + stamp
+                elif a.db.execute(
                     "select 1 from fills where nonce=?", (nonce,)
                 ).fetchone():
+                    x["blocked"] = "本时段已有模拟买入，未重复执行"
                     continue
                 try:
                     result = a.store.trade(
                         nonce,
                         x["code"],
-                        min(x["qty"], 1000) * (1 if x["side"] == "buy" else -1),
+                        x["qty"] * (1 if x["side"] == "buy" else -1),
                         a.snapshot["rows"][x["code"]],
                         dt,
                         "manual7-" + x["why"],
                         day,
                         "手册条件模拟",
                     )
+                    if result:
+                        done = abs(result["qty"])
+                        left = x["qty"] - done
+                        x.update(filled=done, remaining=left)
+                        if left:
+                            reason = (
+                                "待新报价复核"
+                                if x["side"] == "sell"
+                                else "本时段不重复买入"
+                            )
+                            x["blocked"] = (
+                                f"已模拟成交 {done} 股，剩余 {left} 股 · {reason}"
+                            )
                     if result and x["side"] == "buy":
                         self.stops[x["code"]] = dict(
                             since=result["stamp"],
@@ -958,7 +1054,6 @@ class Desk:
         # Never return a persisted notification as an active trade.
         safe = (
             self.fresh_session
-            and not self.error
             and not self.a.snapshot.get("offline")
             and abs((dt - datetime.fromisoformat(p["stamp"])).total_seconds()) <= 30
             and feeds.active("CN", dt)
@@ -979,7 +1074,9 @@ class Desk:
         return dict(
             p,
             regime=regime,
-            actions=p["actions"] if safe else [],
+            actions=[x for x in p["actions"] if not self.error or x["side"] != "buy"]
+            if safe
+            else [],
             active=safe,
             feeds=self.collector.health,
             capitalError=self.capital.error,

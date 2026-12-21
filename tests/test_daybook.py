@@ -451,3 +451,124 @@ def test_discovery_ranking_filters_proxy_late_or_stale():
         assert not d.discovery(D, dict(plan, items=[candidate | invalid]))["leaders"]
     d.a.put("extra", [K])
     assert not d.discovery(D, plan)["selected"]
+
+
+@pytest.mark.parametrize("case", ["missing", "stale", "conflict"])
+def test_independent_exit_when_index_unavailable(case):
+    d, poll, logs = setup_board()
+    d.a.ledger = lambda: dict(
+        cash={"CN": 945000}, pos={K: dict(qty=500, today=0, cost=110)}
+    )
+    poll(D, stock=110)
+    t = D + timedelta(seconds=5)
+    rows = d.a.snapshot["rows"]
+    rows[K].update(px=100, stamp=t.isoformat(), change=-2)
+    d.a.snapshot["stamp"] = t.isoformat()
+    if case == "missing":
+        del rows[SH]
+    elif case == "stale":
+        rows[SH]["stamp"] = (t - timedelta(seconds=31)).isoformat()
+    else:
+        rows[SH]["conflict"] = True
+    logs.clear()
+    d.calculate(t, force=True)
+    assert d.current["actions"][0]["why"].startswith("止损")
+    assert not d.current["risk"]["indexOK"] and len(logs) == 1
+    rows[K]["conflict"] = True
+    d.calculate(t, force=True)
+    assert not d.current["actions"] and not d.current["risk"]["positions"][0]["fresh"]
+
+
+def test_sector_cut_is_minimal_and_permutation_invariant():
+    from itertools import permutations
+
+    keys = ["sh600000", "sh600001", "sh600002"]
+    for order in permutations(keys):
+        d, _, _ = setup_board()
+        d.a.ledger = lambda order=order: dict(
+            cash={"CN": 700000},
+            pos={k: dict(qty=1000, today=0, cost=100) for k in order},
+        )
+        rows = {k: dict(px=100, name=k, stamp=D.isoformat(), volume=200) for k in keys}
+        actions, risk = d.actions(
+            D, rows, dict.fromkeys(keys, "same"), [], {}, True, "守住", 65, "进攻日"
+        )
+        assert risk["exposure"] == 30 and [(x["code"], x["qty"]) for x in actions] == [
+            (keys[0], 500)
+        ]
+
+
+@pytest.mark.parametrize(
+    "px,expected",
+    [(109.99, 95), (110, 100), (110.01, 100), (114.99, 100), (115, 105), (115.01, 105)],
+)
+def test_moving_exact_boundaries(px, expected):
+    assert manual.moving(95, px, 100) == expected
+
+
+def test_partial_exit_new_tick_only():
+    import sqlite3
+    from operations import Store
+
+    d, _, _ = setup_board()
+    db = sqlite3.connect(":memory:")
+    db.execute(
+        "create table fills(id integer primary key,nonce text unique,stamp text,code text,qty integer,px real,source text)"
+    )
+    d.a.db = db
+    d.a.store = Store(db)
+    d.a.ledger = lambda: d.a.store.book(D)
+
+    def row(px, t):
+        return dict(name=K, px=px, volume=9999, upper=60, lower=40, stamp=t.isoformat())
+
+    prev = D - timedelta(days=1)
+    for i in range(2):
+        d.a.store.trade("seed" + str(i), K, 1000, row(50, prev), prev, "test", 0)
+    day = str(D.date())
+    d.automation = day
+    for i, seconds in enumerate([0, 0, 6]):
+        t = D + timedelta(seconds=seconds)
+        rows = {K: row(46, t)}
+        d.a.snapshot = dict(rows=rows)
+        actions, _ = d.actions(
+            t, rows, {K: "sector"}, [], {}, True, "守住", 65, "进攻日"
+        )
+        d.notify(dict(day=day, actions=actions), t)
+        assert d.a.ledger()["pos"][K]["qty"] == [1000, 1000, 0][i]
+        if i == 0:
+            assert (
+                actions[0]["remaining"] == 1000
+                and d.a.store.fills()[-1]["requested"] == -2000
+            )
+        if i == 1:
+            assert "待下一笔" in actions[0]["blocked"]
+    db.close()
+
+
+def test_half_exit_does_not_liquidate_on_repeated_quotes():
+    d, _, _ = setup_board()
+    d.a.ledger = lambda: dict(
+        cash={"CN": 900000}, pos={K: dict(qty=1000, today=0, cost=100)}
+    )
+    r = dict(px=100, hi=105, open=100, volume=200, name=K, stamp=D.isoformat())
+
+    def exits():
+        return d.actions(D, {K: r}, {K: "sector"}, [], {}, True, "守住", 65, "进攻日")[
+            0
+        ]
+
+    a = exits()[0]
+    assert "冲高" in a["why"] and a["qty"] == 500
+    d.a.store.fills = lambda: [
+        dict(
+            code=K,
+            rule="manual7-" + a["why"],
+            stamp=D.isoformat(),
+            qty=-500,
+            requested=-500,
+        )
+    ]
+    assert not exits()
+    r.update(px=93)
+    assert "止损" in exits()[0]["why"]

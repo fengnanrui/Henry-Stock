@@ -493,3 +493,11 @@ aside nav {
 .exclusions82{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding:6px 12px;background:#f6f9fd;border-radius:10px;color:#526881;font-size:13px;line-height:1.6}
 .exclusions82 button{flex-shrink:0;min-height:36px}
 .exclusions82 span{display:inline-block;margin-right:12px}
+
+.flow84{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:12px 0 16px;padding:12px 0;border-radius:12px;background:#eef6f7;color:#30546a}
+.flow84 span{text-align:center;font-size:12px;border-left:1px solid #d7e5ea}
+.flow84 span:first-child{border:0}
+.flow84 b{display:block;font-size:20px;font-variant-numeric:tabular-nums;color:#123b57}
+.flow84 span:nth-child(2) b{color:#06736c}
+.ended84{display:flex;flex-wrap:wrap;gap:4px 12px}
+.ended84 button{font-size:13px;white-space:normal;text-align:left}

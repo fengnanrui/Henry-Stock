@@ -133,12 +133,42 @@ async function sync() {
   try {
     S = await api("state");
     const latest = S.log[0]?.[0] || 0;
-    if (lastId != null)
-      for (let [id, t, msg] of S.log.filter((r) => r[0] > lastId)) {
-        toast(msg);
-        if (window.Notification?.permission === "granted")
-          new Notification("观潮 · " + t, { body: msg });
+    if (lastId != null && latest > lastId) {
+      const batch = [];
+      if (S.log.length < 100 || lastId >= S.log[S.log.length-1][0]-1) {
+        batch.push(...S.log.filter(r=>r[0]>lastId).reverse());
+      } else {
+        let cursor = lastId;
+        while (cursor < latest) {
+          const part = await api("alerts/"+cursor+"/"+latest);
+          if (!part.length || part.at(-1)[0]<=cursor) throw Error("提醒同步中断");
+          batch.push(...part);
+          cursor = part.at(-1)[0];
+        }
       }
+      // Keep only the latest direction per plan. Never replay old entry
+      // notifications as actionable after sleep.
+      const recent = new Map();
+      for (const [id,t,msg] of batch) {
+        const match = msg.match(/ (\S+) · (?:买入|卖出)观察 · /);
+        const key = match ? match[1] : id;
+        recent.delete(key);
+        recent.set(key, [t,msg]);
+      }
+      const now = Date.parse(S.alertNow);
+      const pending = [...recent.values()].filter(([t])=>{
+        const age = now - Date.parse(S.alertNow?.slice(0,5)+t.replace(" ","T")+"+08:00");
+        return !Number.isFinite(now) || (age>=0 && age<31000);
+      });
+      const summary = "已同步 "+batch.length+" 条历史提醒，请查看信号记录";
+      toast(pending.length ? pending.at(-1)[1] : summary);
+      if (!phone && window.Notification?.permission==="granted") {
+        for (const [t,msg] of (pending.length ? pending : [["提醒汇总",summary]])) {
+          try { new Notification("观潮 · "+t,{body:msg}); }
+          catch { $("bell").textContent="系统通知不可用"; }
+        }
+      }
+    }
     lastId = latest;
     $("feed").innerHTML =
       `<i class="dot ${S.old ? "" : "on"}"></i>${S.old ? "行情暂停" : "最近同步"}　${S.stamp?.slice(5, 19).replace("T", " ") || "等待数据"} 北京时间`;
@@ -531,8 +561,16 @@ async function remove(k) {
   await sync();
   if (tab === 4) logs();
 }
+async function olderAlerts(before){
+  const rows=await api("history/"+before);
+  dlg.innerHTML=`<div class="row"><h2>更早的信号</h2><button class="link" onclick="dlg.close()">关闭</button></div>
+    ${rows.map(([id,t,msg])=>`<div class="log"><time>${esc(t)}</time>${esc(msg)}</div>`).join("")||"已到最早记录"}
+    ${rows.length===100?`<button onclick="olderAlerts(${rows.at(-1)[0]})">继续查看</button>`:""}`;
+  if(!dlg.open)dlg.showModal();
+  dlg.scrollTop=0;
+}
 function logs() {
-  page.innerHTML = `<div class="grid"><div class="card"><h2>在线信号 · 最近 100 条</h2><p class="note">北京时间 · 本地服务运行时记录，手册条件持续有效时每 5 分钟提示，确认后停止。网页打开且已授权时弹出系统通知。</p>${S.log.map(([i, t, m, l, k]) => `<div class="log"><time>${t}</time><i class="badge ${l || ""}"></i>${esc(m)}${k ? `<button class="link" onclick="evidence(${k})">理由</button>` : ""}</div>`).join("") || '<div class="empty">暂无在线信号，回放记录单独展示</div>'}</div>
+  page.innerHTML = `<div class="grid"><div class="card"><h2>在线信号 · 最近 100 条</h2>${S.log.length===100?`<button class="link" onclick="olderAlerts(${S.log.at(-1)[0]})">查看更早记录</button>`:""}${S.delivery?.pending ? `<p class="banner warn">系统通知受阻 · ${S.delivery.pending} 条待汇总，检查通知权限及交易提示通道。</p>` : ""}<p class="note">北京时间 · 本地服务运行时记录，手册条件持续有效时每 5 分钟提示，确认后停止。网页打开且已授权时弹出系统通知。</p>${S.log.map(([i, t, m, l, k]) => `<div class="log"><time>${t}</time><i class="badge ${l || ""}"></i>${esc(m)}${k ? `<button class="link" onclick="evidence(${k})">理由</button>` : ""}</div>`).join("") || '<div class="empty">暂无在线信号，回放记录单独展示</div>'}</div>
  <div class="card"><div class="row"><h2>自设区间</h2><button class="link" onclick="go(1)">添加 →</button></div>${
    Object.entries(S.rules)
      .map(
@@ -604,6 +642,7 @@ async function start() {
         return;
       await sync();
       if (!dlg.open) update();
+      else if (dlg.querySelector("[data-live-plan]")) refreshDetails82();
     } catch (err) {
       $("feed").textContent = "本地服务断开 · 数据已暂停";
       if ([0, 1, 9, 10, 14].includes(tab))

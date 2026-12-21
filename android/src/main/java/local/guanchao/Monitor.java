@@ -50,7 +50,7 @@ public class Monitor extends Service {
  public static final class Events {
     final Context c;
     Events(Context context){c=context;}
-    public void push(int id,String msg){
+    public boolean push(int id,String msg){
         String title="观潮 · 交易提示";
         String summary=msg;
         // Put the action and observed price before the lock screen truncation.
@@ -60,17 +60,23 @@ public class Monitor extends Service {
             title=parts[2]+" · "+parts[3];
             summary="模拟 · "+parts[1]+" · "+parts[4];
         }
-        postAlert(c,"signal",id,title,summary,msg);
+        return postAlert(c,"signal",id,title,summary,msg);
     }
  }
- static void postAlert(Context c,String tag,int id,String title,String summary,String text){
-   if(!allowed(c))return;
+ static boolean postAlert(Context c,String tag,int id,String title,String summary,String text){
+   if(!allowed(c))return false;
+   NotificationManager manager=c.getSystemService(NotificationManager.class);
+   NotificationChannel channel=manager.getNotificationChannel(ALERT);
+   if(!manager.areNotificationsEnabled()||channel==null||
+      channel.getImportance()==NotificationManager.IMPORTANCE_NONE)return false;
    try{
      Notification alert=builder(c,ALERT,title,summary)
        .setStyle(new Notification.BigTextStyle().bigText(text)).build();
-     c.getSystemService(NotificationManager.class).notify(tag,id,alert);
+     manager.notify(tag,id,alert);
+     return true;
    }catch(SecurityException denied){
      android.util.Log.w("Guanchao","系统通知不可用，信号已保存到本机");
+     return false;
    }
  }
  static void update(){

@@ -15,7 +15,7 @@ import bootstrap
 
 # Exercise the actual release as the target, with an older installed client.
 TARGET = u.CURRENT
-PREVIOUS = "8.2"
+PREVIOUS = "8.3"
 
 
 @pytest.fixture

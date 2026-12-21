@@ -75,6 +75,18 @@ def put(k, v):
         )
 
 
+def commit_scan(results, events):
+    """Commit the observed watermarks, plan phases and alert outbox together."""
+    with db:
+        db.execute(
+            "insert or replace into settings values('market82',?)",
+            (json.dumps(results, ensure_ascii=False),),
+        )
+        db.executemany(
+            "insert or ignore into alerts(day,k,stamp,msg) values(?,?,?,?)", events
+        )
+
+
 def plan():
     return Plan.model_validate(get("plan", {}))
 
@@ -1177,6 +1189,8 @@ async def state():
         opened=opened,
         first=first,
         log=logs,
+        alertNow=dt.isoformat(),
+        delivery=get("alertDelivery", {}),
         book=BOOK,
         count=len(codes()),
         rules=get("rules", {}),
@@ -1522,6 +1536,22 @@ async def mapping(maps: dict[str, list[str]]):
     store.add("mapping", now().date().isoformat(), now(), maps)
     put("maps", maps)
     return True
+
+
+@app.get("/api/history/{before}")
+async def older_alerts(before: int):
+    return db.execute(
+        "select id,stamp,msg from alerts where id<? order by id desc limit 100",
+        (before,),
+    ).fetchall()
+
+
+@app.get("/api/alerts/{after}/{through}")
+async def alert_page(after: int, through: int):
+    return db.execute(
+        "select id,stamp,msg,k from alerts where id>? and id<=? order by id limit 100",
+        (after, through),
+    ).fetchall()
 
 
 @app.get("/api/tick")

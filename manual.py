@@ -2,6 +2,7 @@
 
 import math
 from datetime import datetime
+from decimal import Decimal
 from statistics import mean
 
 from pulse import code
@@ -284,9 +285,10 @@ def levels(payload):
 
 
 def moving(old, px, cost):
-    return max(
-        old, cost * 1.05 if px >= cost * 1.15 else cost if px >= cost * 1.1 else 0
-    )
+    price, basis = Decimal(str(px)), Decimal(str(cost))
+    if price >= basis * Decimal("1.15"):
+        return max(old, float(basis * Decimal("1.05")))
+    return max(old, cost) if price >= basis * Decimal("1.10") else old
 
 
 def relative(day, history):
