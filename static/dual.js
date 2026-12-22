@@ -52,7 +52,7 @@ function strategyView(original) {
     table("持仓 权重 成本 保护价 最新价 状态",positions.map(([k,p])=>row(esc(p.name),fmt(p.weight)+"%",fmt(p.cost),fmt(p.stop),fmt(p.last),esc(v.pending?.[k]?.reason|| (p.minuteReady?"监测中":"分钟线待核")))).join(""))+
     table("时刻 代码 动作 权重 价格 依据",orders.map(x=>row(esc(x.time),esc(x.code),esc(x.side),fmt(x.weight)+"%",fmt(x.price),esc(x.reason))).join("")));
   const regime=box7("市场条件",stats([["前收涨停 / 跌停",base?base.up+" / "+base.down:null],["成交额 · 亿",fmt(base?.amount)],["上证 / MA20",base?fmt(base.sh)+" / "+fmt(base.ma):null],["盘中涨停 / 跌停",b?b.up+" / "+b.down:null]])+
-    '<p class="note">09:25 按上一交易日完整数据定档，盘中复查涨跌停。竞价涨停估计 '+(v.estimate?v.estimate.up+" 家，已取 "+v.estimate.valid+" 只":"待核")+' · 指数竞价 '+fmt(v.auction?.sh000001)+'% · 定档 '+esc(clock82(v.locked))+' · 最近复核 '+esc(clock82(v.at))+'。仅本地模拟，保护线不会发往券商。</p>');
+    '<p class="note">09:25 按上一交易日完整数据定档，盘中复查涨跌停。竞价涨停估计 '+(v.estimate?v.estimate.up+" 家，双边同价样本 "+v.estimate.valid+" 只 · "+esc(clock82(v.estimate.at)):"暂无有效双边同价样本")+' · 指数竞价 '+fmt(v.auction?.sh000001)+'% · 定档 '+esc(clock82(v.locked))+' · 最近复核 '+esc(clock82(v.at))+'。仅本地模拟，保护线不会发往券商。</p>');
   if(strategyMode==="compare"){
     const orig=S.universe?.markets?.CN||{}, ps=[...(orig.plans||[]),...(orig.ended||[])].filter(p=>p.day===v.day);
     const overlap=r.filter(x=>ps.some(p=>p.code===x.code));

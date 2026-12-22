@@ -280,7 +280,15 @@ async def quotes(client, keys, progress):
         return reject(row, basis, current, opened, close)
 
     # Keep missing codes first. Don't retry suspended stocks or erase conflicts.
-    repair = [k for k, r in rows.items() if reason(r) in ("date", "stale", "unclosed")]
+    # A current auction print is not a missing prior close. Keep the
+    # matched-level inputs for V1 instead of replacing them with a retry.
+    auction = m == "CN" and now.hour == 9 and 15 <= now.minute < 30
+    repair = [
+        k
+        for k, r in rows.items()
+        if not (auction and r.get("stamp", "")[:10] == str(now.date()))
+        and reason(r) in ("date", "stale", "unclosed")
+    ]
     if repair:
         progress["repair"] = len(repair)
         remaining.extend(repair)
@@ -469,6 +477,20 @@ class Scanner:
                     samples.setdefault(reason, []).append(code)
         if m == "CN" and hasattr(self.app, "dual"):
             self.app.dual.observe(rows, basis, now, len(keys))
+        previous = self.results.get(m, {})
+        if (
+            m == "CN"
+            and now.hour == 9
+            and 15 <= now.minute < 30
+            and previous.get("day") == target
+            and previous.get("basis") == basis
+            and previous.get("valid")
+            and any(r.get("stamp", "")[:10] == local_day for r in rows.values())
+        ):
+            # Preserve the confirmed closing ranking until the regular session.
+            # The auction observations above never create or displace a plan.
+            self.errors.pop(m, None)
+            return
         ranked = sorted(
             [s for x in good if (s := screen(x))],
             key=lambda x: (-x["score"], x["code"]),

@@ -168,7 +168,20 @@ def quotes(raw, codes):
             px, prev = float(a[3]), float(a[4])
             if not (0 < px < 1e8 and 0 < prev < 1e8):
                 continue
+            # During the call auction the last trade can still be yesterday's.
+            # Retain a separate estimate only for a two-sided matched level.
+            indicative = None
+            if m == "CN" and stamp.hour == 9 and 15 <= stamp.minute < 25:
+                bid, ask = number(a[9]), number(a[19])
+                if (
+                    bid == ask
+                    and (bid or 0) > 0
+                    and (number(a[10]) or 0) > 0
+                    and (number(a[20]) or 0) > 0
+                ):
+                    indicative = bid
             result[k] = {
+                **({"indicative": indicative} if indicative else {}),
                 "code": k,
                 "name": a[1],
                 "ticker": a[2],

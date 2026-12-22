@@ -378,3 +378,82 @@ def test_add_once_no_averaging_down():
         dual.buy(s, at(1100), K, quote(px=px), METRIC, "加仓", INFO)
     assert s["book"][K]["weight"] == 6
     assert s["book"][K]["added"] and s["orders"][-1]["price"] == 100.4
+
+
+def test_zero_volume_indicative_quote_is_not_a_trade():
+    import feeds
+    from types import SimpleNamespace
+
+    raw = ["0"] * 51
+    for i, value in {
+        1: "样本",
+        2: "600001",
+        3: "100",
+        4: "100",
+        9: "110",
+        10: "320",
+        19: "110",
+        20: "320",
+        30: "20261222092001",
+        47: "110",
+        48: "90",
+    }.items():
+        raw[i] = value
+
+    def read():
+        return feeds.quotes('v_sh600001="' + "~".join(raw) + '";', {K})[K]
+
+    q = read()
+    assert q["px"] == 100 and q["volume"] == 0
+    engine = dual.Engine(SimpleNamespace(get={}.get))
+    dt = at(920) + timedelta(seconds=30)
+    engine.observe({K: q}, DAYS[0], dt, 1)
+    assert engine.estimate and engine.estimate["up"] == 1
+    assert engine.live["valid"] == 0
+    s = dual.start_day(DAY, {})
+    dual.auction(s, dt, {K: q}, BASE)
+    assert s["samples"]["不可撤"][K][1] == 110 and not s["auction"] and not s["alerts"]
+    raw[19] = "109"
+    engine.observe({K: read()}, DAYS[0], dt, 1)
+    assert engine.estimate is None
+    engine.observe({K: q}, DAYS[0], at(924), 1)
+    assert engine.estimate is None
+    raw[19] = "110"
+    raw[30] = "20261222093000"
+    assert not read().get("indicative")
+
+
+def test_auction_scan_keeps_preopen_ranking(monkeypatch):
+    import asyncio
+    import universe
+    from types import SimpleNamespace
+
+    dt = at(920)
+    state = {
+        "directory82-CN": {"date": DAY, "keys": [K]},
+        "market82": {
+            "CN": {
+                "day": DAY,
+                "basis": DAYS[0],
+                "plans": [],
+                "ended": [],
+                "valid": 1,
+                "count": 1,
+                "at": at(850).isoformat(),
+            }
+        },
+    }
+    app = SimpleNamespace(get=state.get, put=state.__setitem__, now=lambda: dt)
+    app.dual = dual.Engine(app)
+    scanner = universe.Scanner(app)
+
+    async def rows(*args):
+        return {K: quote(920, volume=0, market="CN", amount=0, indicative=110)}
+
+    monkeypatch.setattr(universe, "quotes", rows)
+    asyncio.run(scanner.scan(None, "CN"))
+    assert (
+        scanner.results["CN"]["count"] == 1
+        and scanner.results["CN"]["at"] == at(850).isoformat()
+    )
+    assert app.dual.estimate["up"] == 1

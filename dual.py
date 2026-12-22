@@ -92,7 +92,14 @@ def auction(s, dt, q, baseline):
         if minute < 915 or minute >= 930:
             continue
         phase = "可撤" if minute < 920 else "不可撤" if minute < 925 else "定价"
-        s["samples"].setdefault(phase, {})[k] = [x["stamp"], x["px"], x["change"]]
+        price = x.get("indicative") if minute < 925 else x.get("open")
+        if not price and (k == SH or (x.get("volume") or 0) > 0):
+            price = x["px"]
+        s["samples"].setdefault(phase, {})[k] = [
+            x["stamp"],
+            price,
+            round(100 * (price / x["prev"] - 1), 4) if price else None,
+        ]
         if minute < 925 or k in s["auction"]:
             continue
         price = x.get("open")
@@ -455,8 +462,33 @@ class Engine:
         self.live = breadth(rows, basis, now, total)
         if now.hour == 9 and 20 <= now.minute < 25:
             # Auction estimates are for display only. Never treat prior closes as matched prints.
-            current = breadth(rows, str(now.date()), now, total)
-            self.estimate = current if current["valid"] else None
+            matched = []
+            for k, r in rows.items():
+                if not k.startswith(("sh", "sz")) or r.get("conflict"):
+                    continue
+                stamp = datetime.fromisoformat(r["stamp"])
+                if (
+                    stamp.hour != 9
+                    or not 20 <= stamp.minute < 25
+                    or not 0 <= (now - stamp).total_seconds() <= 90
+                ):
+                    continue
+                price = r.get("indicative")
+                if price and 0 < (r.get("lower") or 0) <= price <= (
+                    r.get("upper") or 0
+                ):
+                    matched.append(price == r["upper"])
+            self.estimate = (
+                {
+                    "day": str(now.date()),
+                    "at": now.isoformat(),
+                    "valid": len(matched),
+                    "total": total,
+                    "up": sum(matched),
+                }
+                if matched
+                else None
+            )
         if basis == str(now.date()) and now.hour >= 15:
             self.app.put("v1close", self.live)
 
@@ -738,10 +770,10 @@ class Engine:
                             job.result()
                     if (
                         920 <= t < 925
-                        and "auction" not in last
+                        and time.monotonic() - last.get("auction", -1e9) >= 90
                         and self.app.scanner.request("CN")
                     ):
-                        last["auction"] = True
+                        last["auction"] = time.monotonic()
                     current = self.facts.get("day") == day
                     if (
                         current
