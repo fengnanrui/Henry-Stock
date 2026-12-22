@@ -534,3 +534,64 @@ def test_old_intraday_batch_cannot_take_tomorrows_slots(monkeypatch, isolated):
     asyncio.run(s.scan(None, "CN"))
     r = s.results["CN"]
     assert r["day"] == "2026-12-22" and [p["code"] for p in r["plans"]] == keys[5:]
+
+
+@pytest.mark.parametrize("day,hour", [(DAY, 16), ("2026-12-24", 12)])
+def test_hk_waits_for_closing_auction_before_locking(monkeypatch, isolated, day, hour):
+    app = isolated
+    close = u.close_time("HK", day).astimezone(feeds.CN)
+    assert close.hour == hour
+    dt = close + timedelta(seconds=20)
+    code = SYMBOLS["HK"]
+    app.put("directory82-HK", dict(date=day, keys=[code]))
+    monkeypatch.setattr(app, "now", lambda: dt)
+    scanner = u.Scanner(app)
+    calls = []
+
+    async def batch(*args):
+        calls.append(dt)
+        return {code: quote("HK", dt)}
+
+    monkeypatch.setattr(u, "quotes", batch)
+    asyncio.run(scanner.scan(None, "HK"))
+    assert not calls and not scanner.results.get("HK", {}).get("plans")
+    assert 580 <= scanner.pace("HK") <= 585
+    # An older build froze this slot on the provisional 16:00/12:00 quote.
+    basis, target = u.session("HK", dt)
+    seed = u.make_plan(u.screen(quote("HK", close)), target, dt)
+    scanner.results["HK"] = dict(day=target, basis=basis, plans=[seed], ended=[])
+    dt = close + timedelta(minutes=10, seconds=1)
+    asyncio.run(scanner.scan(None, "HK"))
+    assert calls == [dt]
+    actual = scanner.results["HK"]["plans"][0]
+    assert actual["stamp"] == actual["created"] == dt.isoformat()
+    dt += timedelta(minutes=1)
+    asyncio.run(scanner.scan(None, "HK"))
+    assert scanner.results["HK"]["plans"] == [actual]
+
+
+def test_gap_notice_deduplicates_and_excludes_closed_periods(isolated):
+    app = isolated
+    start = tick("CN").replace(hour=11, minute=8, second=42)
+    end = start.replace(hour=15, minute=50)
+    for _ in range(2):
+        app.monitor_gap(start, end)
+    assert len(app.logrows()) == 1
+    msg = app.logrows()[0][2]
+    assert all(s in msg for s in ["监测中断", "11:08", "15:50", "沪深京", "港股"])
+    assert "美股" not in msg and "买入观察" not in msg
+    app.monitor_gap(start, start + timedelta(seconds=10))
+    app.monitor_gap(start.replace(hour=12), start.replace(hour=12, minute=59))
+    app.monitor_gap(end.replace(hour=17), end.replace(hour=20))
+    assert len(app.logrows()) == 1
+    us = start.replace(hour=23)
+    app.monitor_gap(us, us + timedelta(hours=2))
+    assert len(app.logrows()) == 2 and "美股" in app.logrows()[0][2]
+
+
+def test_hk_indicative_price_is_not_a_close():
+    closing = u.close_time("HK", DAY).astimezone(feeds.CN)
+    after = closing + timedelta(minutes=12)
+    indicative = quote("HK", closing + timedelta(minutes=6))
+    assert u.reject(indicative, DAY, after) == "unclosed"
+    assert u.valid(quote("HK", closing + timedelta(minutes=9)), DAY, after)

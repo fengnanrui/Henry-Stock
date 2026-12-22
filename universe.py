@@ -148,6 +148,10 @@ def closing_quote(m, stamp, close):
     # Never accept a prior intraday print or an extended-hours US price.
     published = datetime.fromisoformat(stamp)
     lag = (published - close).total_seconds()
+    # HK quotes during order entry can be indicative. The final match
+    # cannot start until eight minutes after continuous trading ends.
+    if m == "HK" and 60 <= lag < 480:
+        return False
     return 0 <= lag <= (7200 if m == "CN" else 900)
 
 
@@ -414,6 +418,7 @@ class Scanner:
         self.revision = 0
         self.requested = {}
         self.gaps = {}
+        self.hk_resume = None
 
     def view(self):
         return dict(
@@ -437,6 +442,14 @@ class Scanner:
     async def scan(self, c, m):
         dt = self.app.now()
         basis, target = session(m, dt)
+        if m == "HK":
+            # Continuous trading stops before HKEX's random closing auction.
+            # Wait for it to finish, including on half days, before freezing
+            # any next-session plans. Never extend the live alert session.
+            self.hk_resume = close_time(m, basis) + timedelta(minutes=10)
+            if basis != target and dt < self.hk_resume:
+                return
+            self.hk_resume = None
         local_day = str(dt.astimezone(feeds.tz(m)).date())
         status = self.progress[m] = dict(read=0, total=0)
         self.revision += 1
@@ -507,9 +520,17 @@ class Scanner:
             elif (
                 target != basis
                 and p["phase"] == "watch"
-                and not closing_quote(m, p["stamp"], close)
+                and (
+                    not closing_quote(m, p["stamp"], close)
+                    or (
+                        m == "HK"
+                        and not p.get("seen")
+                        and datetime.fromisoformat(p["created"])
+                        < close + timedelta(minutes=10)
+                    )
+                )
             ):
-                # Discard unconfirmed next-day seeds inherited from 8.3.
+                # Discard unconfirmed next-day seeds from earlier builds.
                 continue
             else:
                 plans.append(p)
@@ -563,6 +584,8 @@ class Scanner:
         self.errors.pop(m, None)
 
     def pace(self, m):
+        if m == "HK" and self.hk_resume is not None:
+            return max(1, (self.hk_resume - self.app.now()).total_seconds())
         r = self.results.get(m, {})
         if not r.get("valid"):
             return 90

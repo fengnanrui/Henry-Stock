@@ -7,7 +7,7 @@ import sqlite3
 import sys
 import time
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Literal
 
 import httpx
@@ -567,6 +567,31 @@ async def aux_watch(client):
         await asyncio.sleep(10 if 915 <= t <= 1510 else 30)
 
 
+def monitor_gap(start, end):
+    """Report missing poll coverage once, without manufacturing trade events."""
+    if end - start < timedelta(seconds=90):
+        return
+    markets = []
+    # Check actual session minutes, including lunch and US overnight sessions.
+    # Limit the walk after long suspension to the most recent day.
+    for market, name in universe.MARKETS.items():
+        t = max(start, end - timedelta(days=1))
+        while t + timedelta(seconds=90) <= end:
+            if active(market, t) and active(market, t + timedelta(seconds=89)):
+                markets.append(name)
+                break
+            t += timedelta(minutes=1)
+    if markets:
+        log(
+            end.date().isoformat(),
+            f"monitor-gap-{int(start.timestamp())}",
+            f"监测中断 · {'、'.join(markets)} · 北京时间 "
+            f"{start:%m-%d %H:%M:%S} 至 {end:%m-%d %H:%M:%S} "
+            "快照有缺口，可能漏掉买卖提醒，请核对计划和持仓",
+            end,
+        )
+
+
 async def refresh(client):
     if lock.locked():
         return
@@ -626,6 +651,10 @@ async def refresh(client):
         data = {
             k: v for k, v in data.items() if k not in backwards and k not in retained
         }
+        if data:
+            if last := status.get("lastQuotePoll"):
+                monitor_gap(datetime.fromtimestamp(last, CN), dt)
+            status["lastQuotePoll"] = dt.timestamp()
         scanner.observe(data, dt)
         data = {k: v for k, v in data.items() if k in keys}
         for k, v in data.items():
