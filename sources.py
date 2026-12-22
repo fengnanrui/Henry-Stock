@@ -141,7 +141,10 @@ def american(k, px, prev, vol, stamp):
     }
 
 
-async def pull(c, key, codes):
+TIMEOUTS = {"TimeoutError", "ConnectTimeout", "ReadTimeout", "WriteTimeout", "PoolTimeout"}
+
+
+async def pull(c, key, codes, *, budget=1.95):
     if key in ("qq", "sina"):
         if key == "qq":
             items = ["r_" + k if k.startswith("hk") else k for k in codes]
@@ -160,7 +163,7 @@ async def pull(c, key, codes):
             headers = {"Referer": "https://finance.sina.com.cn/"}
 
         async def part(group):
-            res = await c.get(url + ",".join(group), headers=headers, timeout=2)
+            res = await c.get(url + ",".join(group), headers=headers, timeout=budget)
             res.raise_for_status()
             body = res.content.decode("gb18030", "replace")
             return (
@@ -172,7 +175,7 @@ async def pull(c, key, codes):
         # Bound each slice independently so a slow batch cannot erase its peers.
         results = await asyncio.gather(
             *(
-                asyncio.wait_for(part(items[i : i + 50]), 1.95)
+                asyncio.wait_for(part(items[i : i + 50]), budget)
                 for i in range(0, len(items), 50)
             ),
             return_exceptions=True,
@@ -319,7 +322,10 @@ class Sources:
                 if rec[2]:
                     break
                 misses += 1
-            self.retries[key] = time.monotonic() + min(120, 2 ** min(misses, 7))
+            # A transport timeout can be transient after resume. Preserve the
+            # longer backoff for HTTP errors, including rate limiting.
+            cap = 15 if key in ("qq", "sina") and note in TIMEOUTS else 120
+            self.retries[key] = time.monotonic() + min(cap, 2 ** min(misses, 7))
         else:
             self.retries.pop(key, None)
 
@@ -331,6 +337,9 @@ class Sources:
         # Avoid an empty poll if both public feeds had a brief outage at
         # the open. Never bypass a long backoff or an individual pause.
         public = ("qq", "sina")
+        # Keep the fast path when either provider works. After joint
+        # timeouts allow one longer round, still validating exchange times.
+        slow = all(self.stats[k] and self.stats[k][-1][-1] in TIMEOUTS for k in public)
         start_poll = time.monotonic()
         retry_both = all(
             0 < self.retries.get(k, 0) - start_poll <= 8 for k in public
@@ -341,9 +350,12 @@ class Sources:
                 return {}
             start = time.monotonic()
             try:
-                values = await asyncio.wait_for(
-                    self.lb.read(keys) if key == "lb" else pull(c, key, keys), 2.2
-                )
+                if slow and key in public:
+                    values = await asyncio.wait_for(pull(c, key, keys, budget=5), 5.3)
+                else:
+                    values = await asyncio.wait_for(
+                        self.lb.read(keys) if key == "lb" else pull(c, key, keys), 2.2
+                    )
                 values = {
                     k: r
                     for k, r in values.items()

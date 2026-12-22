@@ -158,3 +158,34 @@ def test_local_boundary():
             assert (await c.get("/chart.js")).status_code == 200
 
     asyncio.run(run())
+
+
+def test_double_timeout_gives_slow_feeds_a_bounded_recovery_poll(monkeypatch):
+    async def run():
+        p = sources.Sources()
+        for key in ("qq", "sina"):
+            p.log(key, time.monotonic(), 0, 1, "TimeoutError")
+
+        async def get(request):
+            await asyncio.sleep(2.35)
+            return httpx.Response(200, content=b"ok")
+
+        monkeypatch.setattr(sources, "quotes", lambda *a: {HK: sample(2)})
+        monkeypatch.setattr(sources, "sina", lambda *a: {HK: sample(2)})
+        monkeypatch.setattr(sources, "lb_keys", lambda: (None,))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(get)) as c:
+            rows = await p.poll(c, [HK], {"HK": True, "US": False}, "auto")
+        assert HK in rows and rows[HK]["stamp"] == sample(2)["stamp"]
+        assert not p.retries
+
+    asyncio.run(run())
+
+
+def test_transport_timeout_does_not_silence_both_feeds_for_two_minutes():
+    p = sources.Sources()
+    for _ in range(8):
+        for key in ("qq", "sina"):
+            p.log(key, time.monotonic(), 0, 1, "TimeoutError")
+    assert max(p.retries.values()) - time.monotonic() <= 15
+    p.log("qq", time.monotonic(), 0, 1, "HTTPStatusError")
+    assert p.retries["qq"] - time.monotonic() > 100

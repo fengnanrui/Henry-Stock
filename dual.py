@@ -7,6 +7,8 @@ import time
 from copy import deepcopy
 from datetime import datetime
 
+import httpx
+
 import feeds
 import sources
 import v1
@@ -646,7 +648,13 @@ class Engine:
         keys = (
             set(self.facts.get("pool", {})) if self.facts.get("day") == day else set()
         ) | set(self.s["book"])
-        quotes = await sources.pull(c, "qq", [SH, *sorted(keys)])
+        codes = [SH, *sorted(keys)]
+        try:
+            quotes = await sources.pull(c, "qq", codes)
+        except (TimeoutError, httpx.TimeoutException):
+            # Re-read the clock below. A retry must never reuse the original
+            # decision time across a buy cutoff or the close.
+            quotes = await sources.pull(c, "qq", codes, budget=5)
         dt = self.app.now()
         if day != str(dt.date()):
             return

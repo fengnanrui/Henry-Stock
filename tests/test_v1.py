@@ -457,3 +457,28 @@ def test_auction_scan_keeps_preopen_ranking(monkeypatch):
         and scanner.results["CN"]["at"] == at(850).isoformat()
     )
     assert app.dual.estimate["up"] == 1
+
+
+def test_timeout_retry_cannot_process_a_previous_day(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    clock = [at(1450)]
+    calls = []
+
+    async def source(c, n, keys, **options):
+        calls.append(options)
+        if not options:
+            raise TimeoutError
+        clock[0] += timedelta(days=1)
+        return {K: quote(1450, code=K)}
+
+    monkeypatch.setattr(dual.sources, "pull", source)
+    engine = SimpleNamespace(
+        app=SimpleNamespace(now=lambda: clock[0]),
+        facts={"day": DAY, "pool": {K: INFO}},
+        s={"book": {}},
+    )
+    asyncio.run(dual.Engine.step(engine, None, DAY, DAYS))
+    assert calls == [{}, {"budget": 5}]
+    assert engine.s == {"book": {}}
