@@ -67,7 +67,7 @@ def us_codes(text):
 
 
 async def directory(client, m):
-    async def read(url):
+    async def read(url, parse=None):
         for n in range(2):
             try:
                 target = (
@@ -81,7 +81,7 @@ async def directory(client, m):
                 r.raise_for_status()
                 if len(r.content) > 5_000_000:
                     raise ValueError("directory size")
-                return r
+                return parse(r) if parse else r
             except (httpx.HTTPError, ValueError):
                 if n:
                     raise
@@ -92,16 +92,24 @@ async def directory(client, m):
     elif m == "US":
         keys = us_codes((await read(NASDAQ)).text)
     else:
-        total = int((await read(SINA + "StockCount?node=hs_a")).json())
-        if not 1 <= total <= 15000:
-            raise ValueError("invalid total")
+        def count(r):
+            raw = r.json()
+            if not str(raw).isdigit() or not 1 <= int(raw) <= 15000:
+                raise ValueError("invalid total")
+            return int(raw)
+
+        total = await read(SINA + "StockCount?node=hs_a", count)
         codes = set()
 
         async def part(i):
-            rows = (
-                await read(SINA + f"Data?num=100&sort=symbol&asc=1&node=hs_a&page={i}")
-            ).json()
-            return {
+            url = SINA + f"Data?num=100&sort=symbol&asc=1&node=hs_a&page={i}"
+            return await read(url, lambda r: symbols(r, min(100, total - 100 * (i - 1))))
+
+        def symbols(r, expected):
+            rows = r.json()
+            if not isinstance(rows, list):
+                raise ValueError("invalid directory page")
+            group = {
                 x["symbol"]
                 for x in rows
                 if isinstance(x, dict)
@@ -109,6 +117,9 @@ async def directory(client, m):
                     r"(?:sh6|sz[03]|bj[489])[0-9]{5}", str(x.get("symbol"))
                 )
             }
+            if len(group) != expected:
+                raise ValueError("incomplete directory page")
+            return group
 
         # Sort by immutable symbol, never by an intraday price or gain.
         for i in range(1, math.ceil(total / 100) + 1, 3):
@@ -379,6 +390,12 @@ def advance(p, r, dt):
             return "卖出观察 · 止损" if p["phase"] == "stop" else "卖出观察 · 止盈"
 
 
+def directory_period(m, dt):
+    local = dt.astimezone(feeds.tz(m))
+    clock = local.hour * 100 + local.minute
+    return sum(clock >= start for start in (800, 930, 1200))
+
+
 class Scanner:
     def __init__(self, app):
         self.app = app
@@ -439,6 +456,27 @@ class Scanner:
         self.wakes[m].set()
         return True
 
+    async def recheck_directory(self, c, m):
+        # A valid pre-open list can still predate a new listing. Refresh in
+        # parallel with quote monitoring and keep the last complete list on errors.
+        dt = self.app.now()
+        day = str(dt.astimezone(feeds.tz(m)).date())
+        key = "directory82-" + m
+        old = self.app.get(key, {})
+        period = directory_period(m, dt)
+        if old.get("date") != day or not period or old.get("period") == period:
+            return
+        try:
+            async with asyncio.timeout(120):
+                keys = await directory(c, m)
+            if str(self.app.now().astimezone(feeds.tz(m)).date()) != day:
+                return
+            self.app.put(key, dict(date=day, keys=keys, period=period))
+            if keys != old["keys"]:
+                self.wakes[m].set()
+        except Exception:
+            LOG.warning("directory recheck failed for %s, retaining complete list", m)
+
     async def scan(self, c, m):
         dt = self.app.now()
         basis, target = session(m, dt)
@@ -457,7 +495,7 @@ class Scanner:
         if cache.get("date") != local_day:
             try:
                 keys = await directory(c, m)
-                cache = dict(date=local_day, keys=keys)
+                cache = dict(date=local_day, keys=keys, period=directory_period(m, dt))
                 self.app.put("directory82-" + m, cache)
             except Exception:
                 if not cache.get("keys"):
@@ -595,11 +633,14 @@ class Scanner:
 
     async def loop(self, c, m):
         trigger = self.wakes[m]
+        recheck = None
         try:
             while True:
                 trigger.clear()
                 delay = 90
                 try:
+                    if recheck is None or recheck.done():
+                        recheck = asyncio.create_task(self.recheck_directory(c, m))
                     await self.scan(c, m)
                     delay = self.pace(m)
                 except Exception as e:
@@ -626,6 +667,9 @@ class Scanner:
                     ):
                         break
         finally:
+            if recheck is not None:
+                recheck.cancel()
+                await asyncio.gather(recheck, return_exceptions=True)
             self.progress.pop(m, None)
 
     def active_plans(self, dt):

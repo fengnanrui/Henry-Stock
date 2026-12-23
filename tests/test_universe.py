@@ -595,3 +595,54 @@ def test_hk_indicative_price_is_not_a_close():
     indicative = quote("HK", closing + timedelta(minutes=6))
     assert u.reject(indicative, DAY, after) == "unclosed"
     assert u.valid(quote("HK", closing + timedelta(minutes=9)), DAY, after)
+
+
+def test_directory_invalid_success_response_falls_back():
+    requests = []
+
+    async def handler(request):
+        url = request.url
+        page = int(url.params.get("page", "0"))
+        requests.append((url.host, page))
+        if url.host.startswith("vip.") and page in (0, 3):
+            return httpx.Response(200, text="<html>temporary error</html>")
+        if not page:
+            return httpx.Response(200, json="4000")
+        return httpx.Response(200, json=[
+            {"symbol": f"sh{600000 + i}"}
+            for i in range((page - 1) * 100, page * 100)
+        ])
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            assert len(await u.directory(client, "CN")) == 4000
+
+    asyncio.run(run())
+    assert [p for host, p in requests if host.startswith("money.")] == [0, 3]
+
+
+def test_same_day_directory_revalidation(monkeypatch):
+    dt = tick("CN")
+    cache = {"date": DAY, "keys": ["sh600000"]}
+    store = {"directory82-CN": cache}
+    scanner = u.Scanner(SimpleNamespace(get=store.get, put=store.__setitem__, now=lambda: dt))
+    attempts = []
+
+    async def fetch(c, m):
+        attempts.append(m)
+        if len(attempts) == 1:
+            raise httpx.ReadTimeout("timeout")
+        return ["sh600000", "sz301639"]
+
+    monkeypatch.setattr(u, "directory", fetch)
+    asyncio.run(scanner.recheck_directory(None, "CN"))
+    assert store["directory82-CN"] == cache and not scanner.wakes["CN"].is_set()
+    asyncio.run(scanner.recheck_directory(None, "CN"))
+    assert store["directory82-CN"]["keys"] == ["sh600000", "sz301639"]
+    assert scanner.wakes["CN"].is_set()
+    scanner.wakes["CN"].clear()
+    asyncio.run(scanner.recheck_directory(None, "CN"))
+    assert len(attempts) == 2 and not scanner.wakes["CN"].is_set()
+    dt += timedelta(hours=3)
+    asyncio.run(scanner.recheck_directory(None, "CN"))
+    assert len(attempts) == 3 and not scanner.wakes["CN"].is_set()
