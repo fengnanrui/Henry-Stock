@@ -340,6 +340,11 @@ class Sources:
         # Keep the fast path when either provider works. After joint
         # timeouts allow one longer round, still validating exchange times.
         slow = all(self.stats[k] and self.stats[k][-1][-1] in TIMEOUTS for k in public)
+        repeated = slow and all(
+            len(self.stats[k]) > 1 and self.stats[k][-2][-1] in TIMEOUTS
+            for k in public
+        )
+        budget = 10 if repeated else 5
         start_poll = time.monotonic()
         retry_both = all(
             0 < self.retries.get(k, 0) - start_poll <= 8 for k in public
@@ -351,7 +356,9 @@ class Sources:
             start = time.monotonic()
             try:
                 if slow and key in public:
-                    values = await asyncio.wait_for(pull(c, key, keys, budget=5), 5.3)
+                    values = await asyncio.wait_for(
+                        pull(c, key, keys, budget=budget), budget + 0.3
+                    )
                 else:
                     values = await asyncio.wait_for(
                         self.lb.read(keys) if key == "lb" else pull(c, key, keys), 2.2

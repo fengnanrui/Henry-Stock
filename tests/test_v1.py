@@ -482,3 +482,40 @@ def test_timeout_retry_cannot_process_a_previous_day(monkeypatch):
     asyncio.run(dual.Engine.step(engine, None, DAY, DAYS))
     assert calls == [{}, {"budget": 5}]
     assert engine.s == {"book": {}}
+
+
+def test_poll_recovery_removes_only_the_resolved_failure(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    app = SimpleNamespace(get={}.get, now=lambda: at(1045), hhmm=lambda _: 1045)
+    engine = dual.Engine(app)
+    engine.s = dual.start_day(DAY, {})
+    engine.facts = {"day": DAY, "pool": {}, "counts": {"l2": None}}
+    engine.market = {"day": DAY}
+    engine.status("盘前已核验")
+    snapshots = []
+    sleep = asyncio.sleep
+
+    async def poll(*args):
+        if not snapshots:
+            raise TimeoutError
+
+    async def flow(*args):
+        raise TimeoutError
+
+    async def advance(_):
+        await sleep(0)
+        snapshots.append(engine.view()["progress"])
+        if len(snapshots) >= 3:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(engine, "step", poll)
+    monkeypatch.setattr(engine, "enrich", flow)
+    monkeypatch.setattr(asyncio, "sleep", advance)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(engine.loop(None))
+    assert "行情待补采" in snapshots[0]
+    assert "行情待补采" not in snapshots[-1]
+    assert "资金待补采" in snapshots[-1]
+    assert "盘前已核验" in snapshots[-1]

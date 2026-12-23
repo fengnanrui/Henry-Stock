@@ -453,6 +453,7 @@ class Engine:
         self.estimate = None
         self.days = []
         self.phase = "等待全市场报价"
+        self.failures = {}
         self.rev = self.s.get("rev", 0)
         self.bars = {}
         self.flows = {}
@@ -518,7 +519,7 @@ class Engine:
                 if k not in ("latest", "outbox", "marks", "book")
             },
             rev=self.rev,
-            progress=self.phase,
+            progress=" · ".join([self.phase, *self.failures.values()]),
             baseline=self.market,
             previous={
                 k: [self.flows.get(k, {}).get(d) for d in self.days]
@@ -755,6 +756,7 @@ class Engine:
         try:
             while True:
                 try:
+                    stage = "监测"
                     dt = self.app.now()
                     day = str(dt.date())
                     t = self.app.hhmm(dt)
@@ -772,10 +774,20 @@ class Engine:
                         self.minute.clear()
                         self.flows.clear()
                         last.clear()
+                        self.failures.clear()
                     for name, job in list(jobs.items()):
                         if job.done():
                             del jobs[name]
-                            job.result()
+                            label = {"prepare": "资料", "flow": "资金"}[name]
+                            # A failed background fetch must not skip price checks.
+                            try:
+                                job.result()
+                            except Exception as e:
+                                LOG.exception("V1 %s", name)
+                                self.failures[label] = f"{label}待补采 · {type(e).__name__}"
+                            else:
+                                self.failures.pop(label, None)
+                            self.rev += 1
                     if (
                         920 <= t < 925
                         and time.monotonic() - last.get("auction", -1e9) >= 90
@@ -826,10 +838,15 @@ class Engine:
                         jobs["flow"] = asyncio.create_task(self.enrich(c, dt, days))
                         last["flow"] = time.monotonic()
                     if (915 <= t <= 1130 or 1300 <= t <= 1515) and (current or t < 930):
+                        stage = "行情"
                         await self.step(c, day, days)
+                        self.failures.pop(stage, None)
+                    if self.failures.pop("监测", None):
+                        self.rev += 1
                 except Exception as e:
                     LOG.exception("V1 evaluation")
-                    self.status("待补采 · " + type(e).__name__)
+                    self.failures[stage] = f"{stage}待补采 · {type(e).__name__}"
+                    self.rev += 1
                 await asyncio.sleep(4 if 915 <= t < 1505 else 15)
         finally:
             for job in jobs.values():

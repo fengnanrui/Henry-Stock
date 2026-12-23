@@ -189,3 +189,21 @@ def test_transport_timeout_does_not_silence_both_feeds_for_two_minutes():
     assert max(p.retries.values()) - time.monotonic() <= 15
     p.log("qq", time.monotonic(), 0, 1, "HTTPStatusError")
     assert p.retries["qq"] - time.monotonic() > 100
+
+
+def test_joint_timeouts_extend_only_the_recovery_budget(monkeypatch):
+    p = sources.Sources()
+    for _ in range(2):
+        for key in ("qq", "sina"):
+            p.log(key, time.monotonic(), 0, 1, "TimeoutError")
+    budgets = []
+
+    async def read(client, key, keys, *, budget=1.95):
+        budgets.append(budget)
+        return {HK: sample(2)}
+
+    monkeypatch.setattr(sources, "pull", read)
+    monkeypatch.setattr(sources, "lb_keys", lambda: (None,))
+    for _ in range(2):
+        asyncio.run(p.poll(None, [HK], {"HK": True, "US": False}, "auto"))
+    assert budgets == [10, 10, 1.95, 1.95]
