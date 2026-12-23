@@ -238,3 +238,40 @@ def test_jitter_never_replays_quotes_as_plan_events(monkeypatch, lag, age, keep)
     assert key not in observed
     assert (key in app.snapshot["rows"]) == keep
     assert app.saved_rows[key] == dict(row, stamp=accepted.isoformat())
+
+
+@pytest.mark.parametrize(
+    "symbol,venue,clock,checked,due",
+    [
+        ("hk00700", "HK", "12:09", "12:11", True),
+        ("hk00700", "HK", "12:00", "12:05", False),
+        ("hk00700", "HK", "12:04", "12:11", False),
+        ("usAAPL", "US", "13:00", "13:01", True),
+        ("usAAPL", "US", "12:59", "13:01", False),
+        ("usAAPL", "US", "15:30", "15:31", False),
+        ("sh600000", "CN", "15:00", "15:01", True),
+    ],
+)
+def test_half_day_bar_refresh(monkeypatch, symbol, venue, clock, checked, due):
+    def local(t):
+        return datetime.fromisoformat("2026-12-24T" + t).replace(tzinfo=feeds.tz(venue))
+
+    now = local(checked)
+    quote = dict(row, code=symbol, market=venue, stamp=local(clock).isoformat())
+    history = [["2026-12-23", 1, 1, 1, 1, 1]] * 100
+    monkeypatch.setattr(app, "now", lambda: now)
+    monkeypatch.setattr(app, "snapshot", {"rows": {symbol: quote}})
+    monkeypatch.setattr(app, "bars", {symbol: history})
+    monkeypatch.setattr(app, "history_due", {})
+    metadata = {}
+    monkeypatch.setattr(app, "put", metadata.__setitem__)
+    monkeypatch.setattr(app, "get", metadata.get)
+    assert bool(app.request_history([symbol], now, False)) is due
+
+    async def daily(client, item):
+        return history + [["2026-12-24", 1, 1, 1, 1, 1]]
+
+    monkeypatch.setattr(app, "daily", daily)
+    asyncio.run(app.enrich(None))
+    assert ("closed-" + symbol in metadata) is due
+    assert not app.request_history([symbol], now, False)

@@ -170,6 +170,20 @@ def needs_history(code):
     )
 
 
+def final_quote(m, stamp, dt):
+    """Use the exchange session, including early closes and HK closing auctions."""
+    try:
+        close = universe.close_time(m, stamp[:10])
+        ready = close + timedelta(minutes=10) if m == "HK" else close
+        return (
+            dt >= ready
+            and datetime.fromisoformat(stamp) <= dt
+            and universe.closing_quote(m, stamp, close)
+        )
+    except (ValueError, TypeError, IndexError):
+        return False
+
+
 async def enrich(client, targets=None):
     sem = asyncio.Semaphore(4)
 
@@ -200,8 +214,8 @@ async def enrich(client, targets=None):
                     bars[k] = data
                     if len(data) < 100:
                         put("expanded-" + k, data[-1][0])
-                    if data[-1][0] == r["stamp"][:10] and r["stamp"][11:16] >= (
-                        "15:00" if r["market"] == "CN" else "16:00"
+                    if data[-1][0] == r["stamp"][:10] and final_quote(
+                        market(k), r["stamp"], now()
                     ):
                         put("closed-" + k, r["stamp"][:10])
             except Exception:
@@ -625,12 +639,11 @@ async def refresh(client):
             ).total_seconds()
             if lag <= 0:
                 continue
-            close = {"CN": "15:00", "HK": "16:00", "US": "16:00"}[v["market"]]
             if (
                 not opened[v["market"]]
                 and not v.get("conflict")
                 and v["stamp"][:10] == prior["stamp"][:10]
-                and close <= v["stamp"][11:16]
+                and final_quote(v["market"], v["stamp"], dt)
                 and v["px"] == prior["px"]
                 and v["prev"] == prior["prev"]
             ):
@@ -858,7 +871,7 @@ def request_history(keys, dt, manual):
             }
         old = bars.get(k, [])
         need = needs_history(k) or inspection.stale_bars(old, day, m)
-        close = r["stamp"][11:16] >= {"US": "16:00", "HK": "16:00", "CN": "15:00"}[m]
+        close = final_quote(m, r["stamp"], dt)
         if close and (
             not old
             or old[-1][0] < r["stamp"][:10]
