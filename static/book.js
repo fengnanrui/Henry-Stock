@@ -749,6 +749,8 @@ function world82(mode){
       <small>${u.errors[k]?"等待重试":p?"扫描中":d?d.plans.length+" 监测 · 缺 "+d.missing:"自动启动"}</small></button>`
   }).join("");
   let body=`<div class="markets82">${tabs}</div>`;
+  if(u.closingWait?.[m])body+=`<p class="note">正在等待收盘报价。北京时间 ${esc(clock82(u.closingWait[m]))} 后复核下一交易日计划。</p>`;
+  else if(r?.closingPending)body+='<p class="banner warn">多数收盘报价尚未确认，暂不锁定新计划。系统将自动复查。</p>';
   if(u.errors[m])body+=`<p class="banner warn">${esc(u.errors[m])}</p>`;
   if(busy)body+=`<progress max="${busy.total||1}" value="${busy.read}"></progress><p class="note">${busy.total?"正在分批核对报价":"正在获取市场目录"}${r?"，下方为上一轮":"，首次加载可能需要几分钟"}</p>`;
   if(r){

@@ -1,6 +1,7 @@
 package local.guanchao;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.*;
 import android.graphics.Color;
 import android.os.*;
@@ -13,11 +14,15 @@ import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import org.json.*;
 
 public class Main extends Activity {
  private static final String SITE="https://appassets.androidplatform.net";
  private WebView web;
+ private AlertDialog timeoutNotice;
  private byte[] export;
  private ValueCallback<android.net.Uri[]> upload;
  private final ExecutorService calls=Executors.newFixedThreadPool(4);
@@ -155,10 +160,28 @@ public class Main extends Activity {
  }
  @Override protected void onStart(){
    super.onStart();Monitor.visible=true;Monitor.update();
-   if(!Monitor.running&&Monitor.allowed(this)&&getSharedPreferences("monitor",MODE_PRIVATE).getBoolean("resume",false))resumeMonitor();
+   SharedPreferences prefs=getSharedPreferences("monitor",MODE_PRIVATE);
+   if(!Monitor.running&&Monitor.allowed(this)&&prefs.getBoolean("resume",false))resumeMonitor();
+   showTimeoutNotice(prefs);
+ }
+ private void showTimeoutNotice(SharedPreferences prefs){
+   long paused=prefs.getLong(Monitor.TIMEOUT_AT,0);
+   if(paused<=0||paused==prefs.getLong("timeoutAcknowledged",0))return;
+   if(timeoutNotice!=null&&timeoutNotice.isShowing())return;
+   String when=DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss",Locale.ROOT)
+     .withZone(ZoneId.of("Asia/Shanghai")).format(Instant.ofEpochMilli(paused));
+   timeoutNotice=new AlertDialog.Builder(this)
+     .setTitle("后台监测曾中断")
+     .setMessage("北京时间 "+when+"，系统因运行时限暂停了后台监测。期间可能漏掉买卖提醒，请核对最新报价、计划和持仓。\n\n"
+       +"若顶部显示“后台监测”，请点按开启并允许通知。显示“停止后台”表示后台服务已启动。")
+     .setPositiveButton("知道了",(dialog,which)->prefs.edit().putLong("timeoutAcknowledged",paused).apply())
+     .show();
  }
  @Override protected void onStop(){Monitor.visible=false;Monitor.update();super.onStop();}
- @Override protected void onDestroy(){calls.shutdownNow();web.destroy();super.onDestroy();}
+ @Override protected void onDestroy(){
+   if(timeoutNotice!=null)timeoutNotice.dismiss();
+   calls.shutdownNow();web.destroy();super.onDestroy();
+ }
  @Override public void onBackPressed(){
     if(web.canGoBack())web.goBack();
     else web.evaluateJavascript("typeof phoneBack==='function' && phoneBack()",x->{if(!"true".equals(x))moveTaskToBack(true);});

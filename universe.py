@@ -15,6 +15,7 @@ import feeds
 import sources
 
 MARKETS = {"CN": "沪深京", "HK": "港股", "US": "美股"}
+US_CLOSE_WINDOW = timedelta(minutes=15)
 HKEX = "https://www.hkex.com.hk/eng/services/trading/securities/securitieslists/ListOfSecurities.xlsx"
 NASDAQ = "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqtraded.txt"
 SINA = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNode"
@@ -490,11 +491,15 @@ class Scanner:
         self.revision = 0
         self.requested = {}
         self.gaps = {}
-        self.hk_resume = None
+        self.close_resume = {}
 
     def view(self):
         return dict(
             rev=self.revision,
+            closingWait={
+                m: until.astimezone(feeds.CN).isoformat()
+                for m, until in self.close_resume.items()
+            },
             markets=self.results,
             progress=self.progress,
             errors=self.errors,
@@ -535,14 +540,16 @@ class Scanner:
     async def scan(self, c, m):
         dt = self.app.now()
         basis, target = session(m, dt)
-        if m == "HK":
-            # Continuous trading stops before HKEX's random closing auction.
-            # Wait for it to finish, including on half days, before freezing
-            # any next-session plans. Never extend the live alert session.
-            self.hk_resume = close_time(m, basis) + timedelta(minutes=10)
-            if basis != target and dt < self.hk_resume:
+        self.close_resume.pop(m, None)
+        if basis != target and m in ("HK", "US"):
+            # The HK auction and US closing prints arrive after the session
+            # boundary. Don't lock a top five from only the first publishers.
+            wait = timedelta(minutes=10) if m == "HK" else US_CLOSE_WINDOW
+            resume = close_time(m, basis) + wait
+            if dt < resume:
+                self.close_resume[m] = resume
+                self.revision += 1
                 return
-            self.hk_resume = None
         local_day = str(dt.astimezone(feeds.tz(m)).date())
         status = self.progress[m] = dict(read=0, total=0)
         self.revision += 1
@@ -645,6 +652,29 @@ class Scanner:
         # of the same session even when the leaderboard rotates back.
         prior = [p for p in old.get("plans", []) if p["day"] == target]
         ended = list(old.get("ended", [])) if old.get("day") == target else []
+        us_close = m == "US" and basis != target
+        # Untraded names need no closing print. When unresolved quotes still
+        # outnumber confirmed ones, hold off and retry instead of freezing.
+        unsettled = us_close and len(good) * 2 < len(keys) - rejected.get("idle", 0)
+        if (
+            us_close
+            and not unsettled
+            and not ended
+            and prior
+            and len(ranked) >= len(prior)
+            and all(
+                p["phase"] == "watch"
+                and not p.get("seen")
+                and p["stamp"][:10] == basis
+                and close
+                <= datetime.fromisoformat(p["created"])
+                < close + US_CLOSE_WINDOW
+                for p in prior
+            )
+        ):
+            # One-time migration of pre-open seeds produced inside the old
+            # publication window. Never reprice plans once monitoring starts.
+            prior = []
         plans = []
         for p in prior:
             if p["phase"] not in ("watch", "triggered"):
@@ -670,7 +700,9 @@ class Scanner:
         # may already have sampled the replacement before the vacancy existed.
         # Fill only earlier vacancies; the exit wakes a fresh scan for the rest.
         retired = sum(p["code"] in active_at_start for p in ended)
-        plans, waiting = fill_slots(plans, ended, ranked, target, now, retired)
+        plans, waiting = fill_slots(
+            plans, ended, ranked, target, now, 5 if unsettled else retired
+        )
         refill_exit = exit_time.isoformat() if exit_time else None
         refill_rounds = 0
         if pending and len(plans) < 5:
@@ -680,15 +712,16 @@ class Scanner:
         missing = set(keys) - rows.keys()
         cached = cache["date"] != local_day
         # Compare the entire gap, not just the first 25 codes shown in the UI.
-        gap = (basis, target, opened, cache["date"], frozenset(missing))
+        gap = (basis, target, opened, cache["date"], frozenset(missing), unsettled)
         rounds = 0
-        if missing or cached:
+        if missing or cached or unsettled:
             rounds = 1
             if self.gaps.get(m) == gap:
                 rounds += old.get("gapRounds", 0)
         self.gaps[m] = gap
         result = dict(
             at=now.isoformat(),
+            closingPending=unsettled,
             startedAt=quote_start.isoformat(),
             deferredSlots=retired,
             refillAfter=floor.isoformat() if floor else None,
@@ -726,9 +759,11 @@ class Scanner:
         self.errors.pop(m, None)
 
     def pace(self, m):
-        if m == "HK" and self.hk_resume is not None:
-            return max(1, (self.hk_resume - self.app.now()).total_seconds())
+        if m in self.close_resume:
+            return max(1, (self.close_resume[m] - self.app.now()).total_seconds())
         r = self.results.get(m, {})
+        if r.get("closingPending"):
+            return 90 if r.get("gapRounds", 0) < 3 else 3600
         retries = r.get("refillRounds", 0)
         if retries and feeds.active(m, self.app.now()):
             return 30 if retries <= 2 else 90 if retries == 3 else 300

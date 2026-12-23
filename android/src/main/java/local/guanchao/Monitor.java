@@ -13,6 +13,7 @@ import org.json.JSONObject;
 
 public class Monitor extends Service {
  static final String CHANNEL="monitor", ALERT="price";
+ static final String TIMEOUT_AT="timeoutAt";
  static volatile boolean running,visible;
  static volatile PyObject engine;
  static final CountDownLatch init=new CountDownLatch(1);
@@ -96,10 +97,13 @@ public class Monitor extends Service {
  @Override public int onStartCommand(Intent i,int flags,int id){
    channels(this);
    startForeground(1,builder(this,CHANNEL,"观潮 · 监测中","点击返回买卖提示，关闭后台监测可节省电量").build());
+   getSystemService(NotificationManager.class).cancel("service",2);
    running=true;boot(this);update();return START_NOT_STICKY;
  }
  @Override public void onTimeout(int startId,int fgsType){
    stopSelf();
+   // Keep the interruption visible on the next launch even if notifications are blocked.
+   getSharedPreferences("monitor",MODE_PRIVATE).edit().putLong(TIMEOUT_AT,System.currentTimeMillis()).apply();
    String msg="系统后台运行时限已到，请打开观潮确认并重新开启后台监测。";
    postAlert(this,"service",2,"观潮 · 后台监测已暂停",msg,msg);
  }
