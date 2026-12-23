@@ -346,6 +346,35 @@ def isolated(monkeypatch):
 
 
 @pytest.mark.parametrize("m", SYMBOLS)
+@pytest.mark.parametrize("bad", ["ahead", "empty", "closeOnly", "conflict"])
+def test_live_provider_does_not_mask_eligible_plan_tick(isolated, m, bad):
+    dt = tick(m)
+    p = u.make_plan(u.screen(quote(m, dt)), DAY, dt)
+    k = p["code"]
+    isolated.put("market82", {m: dict(day=DAY, plans=[p])})
+    scanner = u.Scanner(isolated)
+    for side, px in (("triggered", p["entry"]), ("stop", p["stop"])):
+        dt += timedelta(seconds=10)
+        good = dict(quote(m, dt - timedelta(seconds=1), px), prev=9.8)
+        other = dict(quote(m, dt, px), prev=9.8)
+        if bad == "ahead":
+            other["stamp"] = (dt + timedelta(seconds=1)).isoformat()
+        elif bad == "empty":
+            other["volume"] = 0
+        else:
+            other[bad] = True
+        chosen = u.sources.select(
+            {"sina": {k: good}, "lb": {k: other}}, dt, {m: True}, "lb"
+        )
+        scanner.observe(chosen, dt)
+        scanner.observe(chosen, dt)
+        assert chosen[k]["provider"] == "sina"
+        latest = isolated.db.execute("select k from alerts order by id desc").fetchone()
+        assert latest == (f"scan82-{k}-{side}",)
+    assert len(isolated.logrows()) == 2
+
+
+@pytest.mark.parametrize("m", SYMBOLS)
 def test_restart_watermark_and_atomic_failure(m, isolated):
     app = isolated
     dt = tick(m)
@@ -419,6 +448,53 @@ def test_rotate_slots_without_reentry_or_trigger_drift(
     asyncio.run(s.scan(None, m))
     assert [p["code"] for p in s.results[m]["plans"]] == [keys[-1]]
     assert len(s.results[m]["ended"]) == 9
+
+
+@pytest.mark.parametrize(
+    "m,prefix", [("CN", "sh60000"), ("HK", "hk0000"), ("US", "usXYZ")]
+)
+@pytest.mark.parametrize("initial", [4, 5])
+def test_slot_freed_during_scan_requires_new_batch(
+    monkeypatch, isolated, m, prefix, initial
+):
+    dt = tick(m)
+    keys = [prefix + (chr(65 + i) if m == "US" else str(i)) for i in range(8)]
+    isolated.put("directory82-" + m, dict(date=DAY, keys=keys))
+    monkeypatch.setattr(isolated, "now", lambda: dt)
+    scanner = u.Scanner(isolated)
+    turn = 0
+
+    async def batch(c, group, status):
+        nonlocal dt, turn
+        turn += 1
+        rows = {k: dict(quote(m, dt), code=k) for k in group}
+        if turn == 1:
+            return {k: rows[k] for k in keys[:initial]}
+        if turn == 2:
+            # A high-ranking candidate has already been read before the exit.
+            dt += timedelta(seconds=1)
+            scanner.observe({keys[0]: dict(quote(m, dt, 9), code=keys[0])}, dt)
+            dt += timedelta(seconds=1)
+        else:
+            rows[keys[-1]]["change"] = 7
+        return rows
+
+    monkeypatch.setattr(u, "quotes", batch)
+    asyncio.run(scanner.scan(None, m))
+    dt += timedelta(seconds=5)
+    asyncio.run(scanner.scan(None, m))
+    interim = scanner.results[m]
+    assert scanner.wakes[m].is_set()
+    assert interim["deferredSlots"] == 1 and interim["startedAt"] < interim["at"]
+    assert [p["code"] for p in interim["plans"]] == keys[1:5]
+    assert interim["ended"][0]["code"] == keys[0]
+    scanner.wakes[m].clear()
+    asyncio.run(scanner.scan(None, m))
+    final = scanner.results[m]
+    assert [p["code"] for p in final["plans"]] == keys[1:5] + [keys[-1]]
+    assert final["plans"][:4] == interim["plans"]
+    assert final["deferredSlots"] == 0
+    assert not scanner.wakes[m].is_set()
 
 
 @pytest.mark.parametrize("market", SYMBOLS)

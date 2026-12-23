@@ -264,8 +264,17 @@ def select(groups, now, opened, prefer="auto"):
             return a <= CONFIG["alerts"]["fresh"]
 
         def rank(x, valid=valid):
-            s, _, a = x
+            s, r, a = x
+            # A preferred or slightly faster clock must not hide the only
+            # tick that can advance a live plan. Keep all prices for conflict checks.
+            usable = (
+                0 <= a <= CONFIG["alerts"]["fresh"]
+                and (r.get("volume") or 0) > 0
+                and not r.get("closeOnly")
+                and not r.get("conflict")
+            )
             return (
+                not opened[r["market"]] or usable,
                 valid(a),
                 s == prefer and valid(a),
                 s in ("lb", "alpaca") and valid(a),
@@ -274,7 +283,7 @@ def select(groups, now, opened, prefer="auto"):
             )
 
         sid, row, age = max(options, key=rank)
-        v = dict(row, provider=sid, conflict=False)
+        v = dict(row, provider=sid, conflict=bool(row.get("conflict")))
         for other, r, b in options:
             if other == "qq" and sid != "qq":
                 v["ticker"] = r["ticker"]

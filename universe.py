@@ -352,6 +352,19 @@ def make_plan(row, day, dt):
     )
 
 
+def fill_slots(active, ended, ranked, day, dt, deferred=0):
+    """Keep today's locks and allocate only vacancies predating this batch."""
+    plans = list(active)
+    held = {p["code"] for p in plans + ended}
+    for row in ranked:
+        if len(plans) >= 5 - deferred:
+            break
+        if row["code"] not in held:
+            plans.append(make_plan(row, day, dt))
+            held.add(row["code"])
+    return plans, [row for row in ranked if row["code"] not in held]
+
+
 def advance(p, r, dt):
     """Only a later, fresh regular-session quote may change the plan state."""
     m = feeds.market(p["code"])
@@ -505,6 +518,11 @@ class Scanner:
         status["total"] = len(keys)
         quote_start = self.app.now()
         status["asOf"] = quote_start.isoformat()
+        active_at_start = {
+            p["code"]
+            for p in self.results.get(m, {}).get("plans", [])
+            if p["day"] == target and p["phase"] in ("watch", "triggered")
+        }
 
         async with asyncio.timeout(180):
             rows = await quotes(c, keys, status)
@@ -572,14 +590,11 @@ class Scanner:
                 continue
             else:
                 plans.append(p)
-        held = {x["code"] for x in plans + ended}
-        for x in ranked:
-            if len(plans) >= 5:
-                break
-            if x["code"] not in held:
-                plans.append(make_plan(x, target, now))
-                held.add(x["code"])
-        waiting = [x for x in ranked if x["code"] not in held]
+        # observe() can retire plans while a batch is fetching. This batch
+        # may already have sampled the replacement before the vacancy existed.
+        # Fill only earlier vacancies; the exit wakes a fresh scan for the rest.
+        retired = sum(p["code"] in active_at_start for p in ended)
+        plans, waiting = fill_slots(plans, ended, ranked, target, now, retired)
         missing = set(keys) - rows.keys()
         cached = cache["date"] != local_day
         # Compare the entire gap, not just the first 25 codes shown in the UI.
@@ -592,6 +607,8 @@ class Scanner:
         self.gaps[m] = gap
         result = dict(
             at=now.isoformat(),
+            startedAt=quote_start.isoformat(),
+            deferredSlots=retired,
             day=target,
             basis=basis,
             directory=cache["date"],

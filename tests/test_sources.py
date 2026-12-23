@@ -45,6 +45,16 @@ def test_conflicting_providers():
     assert chosen["conflict"] and not app.recent(chosen, NOW)
 
 
+def test_plan_fallback_preserves_conflicts_and_closed_session_preference():
+    data = {"qq": {HK: sample(2)}, "sina": {HK: sample(-1, 362)}}
+    live = sources.select(data, NOW, {"HK": True}, "sina")[HK]
+    assert live["provider"] == "qq" and live["conflict"]
+    closed = sources.select(data, NOW, {"HK": False}, "sina")[HK]
+    assert closed["provider"] == "sina" and not closed["conflict"]
+    marked = {"qq": {HK: dict(sample(1), conflict=True)}}
+    assert sources.select(marked, NOW, {"HK": True})[HK]["conflict"]
+
+
 def test_sina_fields():
     raw = 'var hq_str_rt_hk00700="TENCENT,腾讯控股,340,342.4,342.2,337.6,342,-0.4,-0.117,341.8,342,2337374896,6874084,12.4,0,631,333,2026/12/17,13:25:00,30";'
     row = sources.sina(raw, [HK])[HK]
