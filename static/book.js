@@ -691,6 +691,14 @@ function details82(i,ended=false){
   const m=venue82,r=S.universe.markets[m],p=(ended?r.ended:r.plans)[i];
   if(!p)return;
   const active=!ended && S.opened[m] && fresh82(p);
+  const endReason=p.phase==="invalid"
+    ? (p.last<=p.stop?"突破前先触及止损线":"突破前已到达或越过目标价")+"，未触发买入观察"
+    : phases82[p.phase];
+  const quote=ended
+    ? (p.seen && p.last ? endReason+" · 结束时报价 "+esc(p.last) : "未保留结束时的报价")
+    : (active ? "近期报价 "+esc(p.last) : "当前没有交易时段内的有效新报价");
+  const source=(active||ended) && p.seen && p.last
+    ? " · "+esc(p.provider||"来源未记录")+" "+esc(clock82(p.seen))+" 市场当地时间" : "";
   dlg.innerHTML=`<div class="row" data-live-plan="${esc(p.code)}" data-session="${p.day}"><h2>${esc(p.name)}　${esc(p.code)}</h2>${button7("关闭","dlg.close()")}</div>
   <p>${markets[m]} · ${p.day} · ${phases82[p.phase]} · ${currency82[m]}</p>
   <div class="tiles70 levels82">${tile7("突破",p.entry)}${tile7("止损",p.stop)}${tile7("止盈",p.target)}</div>
@@ -701,7 +709,7 @@ function details82(i,ended=false){
   <h3>触发规则</h3>
   <p>观察价为入选时日高上方 0.1%。首次达到突破价且未到目标时提醒买入观察。随后触及止损或止盈价时提醒卖出观察。突破前先触及止损或直接越过目标则失效。</p>
   <p>止损距离取日内价差的一半，限制在突破价的 1.5%–4%。目标距离为止损距离的两倍，阈值仅供观察。</p>
-  <p class="note">${active?"近期报价 "+p.last+" · "+esc(p.provider)+" "+clock82(p.seen):"当前没有交易时段内的有效新报价"}。仅使用 30 秒内且无冲突的常规交易时段报价。各阶段仅提醒一次。未接入真实成交，卖出提醒按模拟突破记录判断，须自行核对持仓及可卖数量。</p>
+  <p class="note">${quote}${source}。仅使用 30 秒内且无冲突的常规交易时段报价。各阶段仅提醒一次。未接入真实成交，卖出提醒按模拟突破记录判断，须自行核对持仓及可卖数量。</p>
   ${button7("查看信号记录","dlg.close();go(4)","link")}`;
   if(!dlg.open)dlg.showModal();
 }
@@ -761,6 +769,7 @@ function world82(mode){
     const ended = r.ended||[];
     body+=`<div class="flow84"><span>待突破 <b>${watching}</b></span><span>跟踪退出 <b>${r.plans.length-watching}</b></span><span>候补 <b>${r.waiting||0}</b></span><span>已结束 <b>${ended.length}</b></span></div>`;
     if(r.repair)body+=`<p class="note">待核验 ${r.repair} 只 · 已补回 ${r.recovered||0} 只${r.deferred?" · 待重试 "+r.deferred+" 只":""}</p>`;
+    if(r.refillChecked||r.refillPending)body+=`<p class="note">补位复查 ${r.refillChecked||0} 只 · ${r.refillPending||0} 只报价过早或不可用，未参与本轮补位。盘中只用空位出现时或之后、30 秒内的有效报价。</p>`;
     const cards=r.plans.map((p,i)=>({p,i})).sort((a,b)=>Number(b.p.phase==="triggered")-Number(a.p.phase==="triggered")).slice(0,home?2:5).map(({p,i})=>`
       <button class="plan82" onclick="details82(${i})">
         <span><b>${esc(p.name)}</b><small>${esc(p.code)} · ${p.score} 分</small></span>

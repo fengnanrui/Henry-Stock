@@ -335,6 +335,48 @@ async def quotes(client, keys, progress):
     return rows
 
 
+def refill_floor(exit_time, now):
+    # A scan may start after the exit but return a cached pre-exit daily high.
+    return max(exit_time, now - timedelta(seconds=30))
+
+
+async def recheck_refills(client, rows, held, market, day, clock, exit_time):
+    """Recheck a small batch of stale contenders before ranking and locking."""
+    now = clock()
+    if not feeds.active(market, now):
+        return 0
+    floor = refill_floor(exit_time, now)
+    pending = []
+    for k, row in rows.items():
+        if k in held or not valid(row, day, now, True):
+            continue
+        if datetime.fromisoformat(row["stamp"]) < floor and (candidate := screen(row)):
+            pending.append(candidate)
+    pending.sort(key=lambda x: (-x["score"], x["code"]))
+    keys = [x["code"] for x in pending[:10]]
+    if not keys:
+        return 0
+    try:
+        async with asyncio.timeout(6):
+            latest = await quotes(client, keys, {"asOf": now.isoformat()})
+    except (TimeoutError, httpx.HTTPError, OSError):
+        latest = {}
+    received = clock()
+    for k in keys:
+        row = latest.get(k)
+        if (
+            row
+            and row.get("code") == k
+            and row.get("market") == market
+            and not row.get("closeOnly")
+            and valid(row, day, received, True)
+            and datetime.fromisoformat(row["stamp"]) >= floor
+        ):
+            # Re-screen even if the new price no longer qualifies.
+            rows[k] = row
+    return len(keys)
+
+
 def make_plan(row, day, dt):
     # Observation thresholds only, not tick-rounded executable orders.
     entry = math.ceil(row["hi"] * 1.001 * 1000) / 1000
@@ -518,14 +560,32 @@ class Scanner:
         status["total"] = len(keys)
         quote_start = self.app.now()
         status["asOf"] = quote_start.isoformat()
+        previous = self.results.get(m, {})
         active_at_start = {
             p["code"]
-            for p in self.results.get(m, {}).get("plans", [])
+            for p in previous.get("plans", [])
             if p["day"] == target and p["phase"] in ("watch", "triggered")
         }
+        ended_at_start = [p for p in previous.get("ended", []) if p["day"] == target]
+        exit_time = None
+        if basis == target and len(active_at_start) < 5:
+            exit_time = max(
+                (
+                    datetime.fromisoformat(p["seen"])
+                    for p in ended_at_start
+                    if p.get("seen")
+                ),
+                default=None,
+            )
+        held = active_at_start | {p["code"] for p in ended_at_start}
+        checked = 0
 
         async with asyncio.timeout(180):
             rows = await quotes(c, keys, status)
+            if exit_time:
+                checked = await recheck_refills(
+                    c, rows, held, m, basis, self.app.now, exit_time
+                )
         now = self.app.now()
         # The event loop's timeout may stop during system sleep on macOS.
         # Discard a split batch instead of mixing pre-sleep and new quotes.
@@ -564,6 +624,22 @@ class Scanner:
             [s for x in good if (s := screen(x))],
             key=lambda x: (-x["score"], x["code"]),
         )
+        pending = 0
+        floor = None
+        if exit_time:
+            floor = refill_floor(exit_time, now)
+            eligible = [
+                x
+                for x in ranked
+                if x["code"] in held
+                or (
+                    not rows[x["code"]].get("closeOnly")
+                    and (stamp := datetime.fromisoformat(x["stamp"])) >= floor
+                    and feeds.active(m, stamp)
+                )
+            ]
+            pending = len(ranked) - len(eligible)
+            ranked = eligible
         old = self.results.get(m, {})
         # Lock active thresholds, not empty slots. Keep completed names out
         # of the same session even when the leaderboard rotates back.
@@ -595,6 +671,12 @@ class Scanner:
         # Fill only earlier vacancies; the exit wakes a fresh scan for the rest.
         retired = sum(p["code"] in active_at_start for p in ended)
         plans, waiting = fill_slots(plans, ended, ranked, target, now, retired)
+        refill_exit = exit_time.isoformat() if exit_time else None
+        refill_rounds = 0
+        if pending and len(plans) < 5:
+            refill_rounds = 1
+            if old.get("refillExit") == refill_exit:
+                refill_rounds += old.get("refillRounds", 0)
         missing = set(keys) - rows.keys()
         cached = cache["date"] != local_day
         # Compare the entire gap, not just the first 25 codes shown in the UI.
@@ -609,6 +691,11 @@ class Scanner:
             at=now.isoformat(),
             startedAt=quote_start.isoformat(),
             deferredSlots=retired,
+            refillAfter=floor.isoformat() if floor else None,
+            refillExit=refill_exit,
+            refillRounds=refill_rounds,
+            refillChecked=checked,
+            refillPending=pending,
             day=target,
             basis=basis,
             directory=cache["date"],
@@ -642,6 +729,9 @@ class Scanner:
         if m == "HK" and self.hk_resume is not None:
             return max(1, (self.hk_resume - self.app.now()).total_seconds())
         r = self.results.get(m, {})
+        retries = r.get("refillRounds", 0)
+        if retries and feeds.active(m, self.app.now()):
+            return 30 if retries <= 2 else 90 if retries == 3 else 300
         if not r.get("valid"):
             return 90
         if (r.get("missing") or r.get("cached")) and r.get("gapRounds", 0) < 3:

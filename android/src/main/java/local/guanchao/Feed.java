@@ -7,7 +7,13 @@ import javax.net.ssl.HttpsURLConnection;
 
 public final class Feed {
     static final Set<String> SOURCES=Set.of("datacenter-web.eastmoney.com","www.hkex.com.hk","www.nasdaqtrader.com","proxy.finance.qq.com","stock.quote.stockstar.com","www.legulegu.com","vip.stock.finance.sina.com.cn","hq.sinajs.cn","qt.gtimg.cn","web.ifzq.gtimg.cn","money.finance.sina.com.cn","query1.finance.yahoo.com","push2.eastmoney.com","push2his.eastmoney.com","push2ex.eastmoney.com");
-    public static byte[] read(String url,String referer,int timeout) throws IOException {
+    public static final class Reply {
+        public final int status;
+        public final byte[] body;
+        private Reply(int status,byte[] body){this.status=status;this.body=body;}
+    }
+
+    public static Reply read(String url,String referer,int timeout) throws IOException {
         URL u=new URL(url);
         if(!"https".equals(u.getProtocol())||!SOURCES.contains(u.getHost())||u.getPort()!=-1)throw new IOException();
         HttpsURLConnection c=(HttpsURLConnection)u.openConnection();
@@ -16,11 +22,14 @@ public final class Feed {
         c.setRequestProperty("User-Agent","Mozilla/5.0");
         if(!referer.isEmpty())c.setRequestProperty("Referer",referer);
         try{
-            if(c.getResponseCode()!=200)throw new IOException("HTTP "+c.getResponseCode());
+            int status=c.getResponseCode();
+            if(status<100||status>599)throw new IOException("Invalid HTTP status");
+            // Let httpx classify rate limits separately from connection failures.
+            if(status!=200)return new Reply(status,new byte[0]);
             try(InputStream stream=c.getInputStream()){
                 byte[] bytes=stream.readNBytes(5000001);
                 if(bytes.length>5000000)throw new IOException("Too large");
-                return bytes;
+                return new Reply(status,bytes);
             }
         }finally{c.disconnect();}
     }

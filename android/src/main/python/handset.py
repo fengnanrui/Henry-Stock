@@ -167,15 +167,15 @@ def transport():
         async def handle_async_request(self, request):
             try:
                 timeout = int(1000 * request.extensions["timeout"]["read"])
-                buf = await asyncio.to_thread(
+                reply = await asyncio.to_thread(
                     feed.read,
                     str(request.url),
                     request.headers.get("referer", ""),
                     timeout,
                 )
-                return httpx.Response(200, content=bytes(buf))
             except Exception as exc:
                 raise httpx.ConnectError("网络请求失败", request=request) from exc
+            return httpx.Response(int(reply.status), content=bytes(reply.body))
 
     return Native()
 

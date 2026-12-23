@@ -142,6 +142,7 @@ def american(k, px, prev, vol, stamp):
 
 
 TIMEOUTS = {"TimeoutError", "ConnectTimeout", "ReadTimeout", "WriteTimeout", "PoolTimeout"}
+TRANSPORT_FAILURES = TIMEOUTS | {"ConnectError"}
 
 
 async def pull(c, key, codes, *, budget=1.95):
@@ -181,6 +182,10 @@ async def pull(c, key, codes, *, budget=1.95):
             return_exceptions=True,
         )
         if results and all(isinstance(r, BaseException) for r in results):
+            # A failed connection in one slice must not mask a rate limit in another.
+            for error in results:
+                if isinstance(error, httpx.HTTPStatusError):
+                    raise error
             raise results[0]
         return {
             k: v
@@ -317,7 +322,7 @@ class Sources:
         self.retries = {}
         self.us_cache = {}
         self.live_counts = {}
-        self.next_yahoo = 0
+        self.last_yahoo = -math.inf
         self.index = 0
         self.lb = Longbridge()
 
@@ -331,9 +336,10 @@ class Sources:
                 if rec[2]:
                     break
                 misses += 1
-            # A transport timeout can be transient after resume. Preserve the
+            # Connection failures can be transient after resume. Preserve the
             # longer backoff for HTTP errors, including rate limiting.
-            cap = 15 if key in ("qq", "sina") and note in TIMEOUTS else 120
+            transient = key in ("qq", "sina") and note in TRANSPORT_FAILURES
+            cap = 15 if transient else 120
             self.retries[key] = time.monotonic() + min(cap, 2 ** min(misses, 7))
         else:
             self.retries.pop(key, None)
@@ -356,7 +362,9 @@ class Sources:
         budget = 10 if repeated else 5
         start_poll = time.monotonic()
         retry_both = all(
-            0 < self.retries.get(k, 0) - start_poll <= 8 for k in public
+            0 < self.retries.get(k, 0) - start_poll <= 8
+            and (not self.stats[k] or self.stats[k][-1][-1] != "HTTPStatusError")
+            for k in public
         ) and any(opened.get(market(code)) for code in codes)
 
         async def one(key, keys):
@@ -415,10 +423,15 @@ class Sources:
             ]
         if all(env()) and opened["US"]:
             todo["alpaca"] = usa
-        if usa and self.ready("yahoo") and time.monotonic() >= self.next_yahoo:
+        # The premarket interval must not delay the first live sample.
+        if (
+            usa
+            and self.ready("yahoo")
+            and start_poll - self.last_yahoo >= (6 if opened["US"] else 180)
+        ):
             todo["yahoo"] = [usa[self.index % len(usa)]]
             self.index += 1
-            self.next_yahoo = time.monotonic() + (6 if opened["US"] else 180)
+            self.last_yahoo = start_poll
         groups = dict(
             zip(todo, await asyncio.gather(*(one(k, v) for k, v in todo.items())))
         )
