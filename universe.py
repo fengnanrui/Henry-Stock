@@ -448,6 +448,9 @@ def advance(p, r, dt):
             p["phase"] = "invalid"
         elif px >= p["entry"]:
             p["phase"] = "triggered"
+            # Preserve the actual trigger even when the next poll sees a
+            # later quote or the exit. This is committed with the alert.
+            p["triggerQuote"] = {k: p[k] for k in ("seen", "last", "provider")}
             return "买入观察 · 突破"
     elif p["phase"] == "triggered":
         if px <= p["stop"] or px >= p["target"]:

@@ -95,7 +95,7 @@ def test_monitor_to_sqlite_alerts_and_restart(monkeypatch, m, exit):
     key = p["code"]
     assert p["stop"] < p["entry"] < p["target"]
     assert list(scanner.active_plans(dt)) == [p]
-    buy = quote(m, dt + timedelta(seconds=2), p["entry"])
+    buy = quote(m, dt + timedelta(seconds=2), p["entry"]) | {"provider": "qq"}
     for bad in [
         dict(conflict=True),
         dict(closeOnly=True),
@@ -112,6 +112,13 @@ def test_monitor_to_sqlite_alerts_and_restart(monkeypatch, m, exit):
     assert len(app.logrows()) == 1 and "买入观察" in app.logrows()[0][2]
     scanner.observe({key: buy | dict(px=p["stop"])}, dt + timedelta(seconds=4))
     assert len(app.logrows()) == 1
+    # A consumer sampling every two seconds can miss the first trigger.
+    later = dt + timedelta(seconds=4)
+    scanner.observe({key: quote(m, later, p["entry"] + 0.01)}, later)
+    snapshot = u.Scanner(app).results[m]["plans"][0]
+    assert snapshot["last"] != buy["px"]
+    locked = {"seen": buy["stamp"], "last": buy["px"], "provider": "qq"}
+    assert snapshot["triggerQuote"] == locked
     end = dt + timedelta(seconds=5)
     sell = quote(m, end, p[exit])
     scanner.observe({key: sell}, end)
@@ -119,7 +126,9 @@ def test_monitor_to_sqlite_alerts_and_restart(monkeypatch, m, exit):
     alerts = app.logrows()
     assert len(alerts) == 2 and ("止盈" if exit == "target" else "止损") in alerts[0][2]
     assert "卖出观察" in alerts[0][2]
-    assert not list(u.Scanner(app).active_plans(dt))
+    restarted = u.Scanner(app)
+    assert not list(restarted.active_plans(dt))
+    assert restarted.results[m]["ended"][0]["triggerQuote"] == locked
     db.close()
 
 
