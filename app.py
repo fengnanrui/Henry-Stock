@@ -611,12 +611,15 @@ async def refresh(client):
         return
     async with lock:
         keys = codes() + ["sh000300"]
-        opened = {m: active(m, now()) for m in ("CN", "US", "HK")}
-        watchlist = list(
-            dict.fromkeys(keys + [p["code"] for p in scanner.active_plans(now())])
-        )
+        start = now()
+        opened = {m: active(m, start) for m in ("CN", "US", "HK")}
+        after = {
+            p["code"]: datetime.fromisoformat(p.get("seen") or p["created"])
+            for p in scanner.active_plans(start)
+        }
+        watchlist = list(dict.fromkeys([*keys, *after]))
         data = await providers.poll(
-            client, watchlist, opened, get("preference", "auto")
+            client, watchlist, opened, get("preference", "auto"), after
         )
         dt = now()
         t = hhmm(dt)

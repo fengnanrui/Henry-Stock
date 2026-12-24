@@ -10,7 +10,7 @@ from datetime import datetime
 import httpx
 
 from config import CONFIG
-from feeds import CN, EM, NY, market, number, quotes
+from feeds import CN, EM, NY, active, market, number, quotes
 
 CATALOG = {
     "lb": ("长桥 OpenAPI", "longbridge.com", "沪深个股 · 港美股 · 授权行情"),
@@ -241,7 +241,7 @@ async def pull(c, key, codes, *, budget=1.95):
     return out
 
 
-def select(groups, now, opened, prefer="auto"):
+def select(groups, now, opened, prefer="auto", after=None):
     items = {}
     for sid, group in groups.items():
         for k, v in group.items():
@@ -264,11 +264,12 @@ def select(groups, now, opened, prefer="auto"):
             items.setdefault(k, []).append((sid, v, age))
     data = {}
     for k, options in items.items():
+        cutoff = after.get(k) if after else None
         # Prefer full precision to the minute-only US secondary feed when both are fresh.
         def valid(a):
             return a <= CONFIG["alerts"]["fresh"]
 
-        def rank(x, valid=valid):
+        def rank(x, valid=valid, cutoff=cutoff):
             s, r, a = x
             # A preferred or slightly faster clock must not hide the only
             # tick that can advance a live plan. Keep all prices for conflict checks.
@@ -278,7 +279,14 @@ def select(groups, now, opened, prefer="auto"):
                 and not r.get("closeOnly")
                 and not r.get("conflict")
             )
+            # A repeated preferred tick can be fresh but already consumed.
+            # Give an eligible new tick priority only for an active plan.
+            advances = False
+            if cutoff is not None and opened[r["market"]] and usable:
+                stamp = datetime.fromisoformat(r["stamp"])
+                advances = stamp > cutoff and active(r["market"], stamp)
             return (
+                advances,
                 not opened[r["market"]] or usable,
                 valid(a),
                 s == prefer and valid(a),
@@ -347,7 +355,7 @@ class Sources:
     def ready(self, key):
         return time.monotonic() >= self.retries.get(key, 0)
 
-    async def poll(self, c, codes, opened, prefer):
+    async def poll(self, c, codes, opened, prefer, after=None):
         usa = [k for k in codes if market(k) == "US"]
         # Avoid an empty poll if both public feeds had a brief outage at
         # the open. Never bypass a long backoff or an individual pause.
@@ -442,7 +450,7 @@ class Sources:
             for k, (t, v) in self.us_cache.items()
             if time.monotonic() - t < 20 and k in codes
         }
-        return select(groups, datetime.now(CN), opened, prefer)
+        return select(groups, datetime.now(CN), opened, prefer, after)
 
     def summary(self, rows):
         use = Counter(v.get("provider") for v in rows.values())

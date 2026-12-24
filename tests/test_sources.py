@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
+import pytest
 
 os.environ["DESK_DB"] = ":memory:"
 import app
@@ -37,6 +38,93 @@ def test_prefer_but_fail_over():
     assert chosen["provider"] == "sina" and app.recent(chosen, NOW)
     assert not app.recent(data["qq"][HK], NOW)
     assert sources.select({"qq": {HK: sample(-90)}}, NOW, {"HK": True}) == {}
+
+
+@pytest.mark.parametrize(
+    "phase,price,expected",
+    [
+        ("watch", 340.2, "triggered"),
+        ("triggered", 339.5, "stop"),
+        ("triggered", 340.8, "target"),
+    ],
+)
+def test_refresh_uses_unseen_quote_when_preferred_repeats(
+    monkeypatch, phase, price, expected
+):
+    from universe import Scanner
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz)
+
+    events = []
+    plan = dict(
+        code=HK,
+        name="测试",
+        day=str(NOW.date()),
+        phase=phase,
+        created=sample(6)["stamp"],
+        seen=sample(2)["stamp"],
+        last=340,
+        entry=340.1,
+        stop=339.5,
+        target=340.8,
+    )
+    scanner = Scanner(
+        SimpleNamespace(get={}.get, commit_scan=lambda _, batch: events.extend(batch))
+    )
+    scanner.results = {"HK": {"plans": [plan], "ended": []}}
+
+    async def fake(_, source, keys):
+        if HK not in keys:
+            return {}
+        tick = sample(2) if source == "sina" else sample(1, price)
+        return {HK: dict(tick, code=HK)}
+
+    monkeypatch.setattr(sources, "pull", fake)
+    monkeypatch.setattr(sources, "lb_keys", lambda: (None,))
+    monkeypatch.setattr(sources, "datetime", Clock)
+    monkeypatch.setattr(app, "providers", sources.Sources())
+    monkeypatch.setattr(app, "scanner", scanner)
+    monkeypatch.setattr(app, "get", {"preference": "sina"}.get)
+    monkeypatch.setattr(app, "now", lambda: NOW)
+    monkeypatch.setattr(app, "codes", lambda: [])
+    monkeypatch.setattr(app, "status", {})
+    monkeypatch.setattr(app, "saved_rows", {})
+    monkeypatch.setattr(app, "snapshot", {})
+    monkeypatch.setattr(app, "backwards", set())
+    monkeypatch.setattr(app.store, "tracks", {})
+    monkeypatch.setattr(app.desk, "calculate", lambda _: None)
+    asyncio.run(app.refresh(None))
+    asyncio.run(app.refresh(None))
+    assert [e[1] for e in events] == ["scan82-" + HK + "-" + expected]
+    bucket = "plans" if phase == "watch" else "ended"
+    assert scanner.results["HK"][bucket][0]["provider"] == "qq"
+
+
+def test_watermark_fallback_keeps_preferences_and_conflict_checks():
+    open_hk = {"HK": True}
+    feeds = {"qq": {HK: sample(1)}, "lb": {HK: sample(2)}}
+    cutoff = {HK: NOW - timedelta(seconds=2)}
+    assert sources.select(feeds, NOW, open_hk)[HK]["provider"] == "lb"
+    assert sources.select(feeds, NOW, open_hk, after=cutoff)[HK]["provider"] == "qq"
+    earlier = {HK: NOW - timedelta(seconds=3)}
+    assert sources.select(feeds, NOW, open_hk, after=earlier)[HK]["provider"] == "lb"
+    assert sources.select(feeds, NOW, {"HK": False}, after=cutoff)[HK]["provider"] == "lb"
+    feeds["lb"][HK]["px"] = 360
+    assert sources.select(feeds, NOW, open_hk, after=cutoff)[HK]["conflict"]
+
+
+def test_preopen_tick_cannot_mask_first_regular_quote():
+    now = NOW.replace(hour=9, minute=30, second=1)
+    ticks = {
+        name: {HK: dict(sample(0), stamp=(now - timedelta(seconds=age)).isoformat())}
+        for name, age in (("qq", 1), ("sina", 2))
+    }
+    prior = {HK: now - timedelta(days=1)}
+    selected = sources.select(ticks, now, {"HK": True}, "sina", prior)
+    assert selected[HK]["provider"] == "qq"
 
 
 def test_conflicting_providers():
