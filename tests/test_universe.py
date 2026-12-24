@@ -35,6 +35,48 @@ def quote(m, dt, px=10):
     )
 
 
+@pytest.mark.parametrize("m,minute", [("CN", 10), ("HK", 0)])
+@pytest.mark.parametrize("mixed", [False, True])
+def test_preopen_date_rollover_preserves_waitlist_until_regular_session(
+    monkeypatch, m, minute, mixed
+):
+    now = tick(m).replace(hour=8, minute=10)
+    basis, day = u.session(m, now)
+    close = u.close_time(m, basis).astimezone(feeds.CN)
+    prefix = "sh" if m == "CN" else "hk"
+    start = 600000 if m == "CN" else 10000
+    keys = [prefix + str(start + i) for i in range(7)]
+    db = {"directory82-" + m: {"date": day, "keys": keys}}
+    app = SimpleNamespace(get=db.get, put=db.__setitem__, now=lambda: now)
+    scanner = u.Scanner(app)
+    stamps = [close] * len(keys)
+
+    async def batch(*args):
+        return {k: quote(m, ts) | {"code": k} for k, ts in zip(keys, stamps)}
+
+    monkeypatch.setattr(u, "quotes", batch)
+    asyncio.run(scanner.scan(None, m))
+    prior = scanner.results[m]
+    assert prior["waiting"] == 2 and len(prior["plans"]) == 5
+    locked = [p.copy() for p in prior["plans"]]
+    now = now.replace(hour=9, minute=minute)
+    stamps = [now] * len(keys)
+    if mixed:
+        stamps[-1] = close
+    asyncio.run(scanner.scan(None, m))
+    for view in (scanner.results[m], db["market82"][m]):
+        assert view["waiting"] == 2 and view["plans"] == locked
+        assert view["at"] == prior["at"] and view["nextUp"] == prior["nextUp"]
+    assert not list(scanner.active_plans(now))
+
+    now = now.replace(minute=30)
+    stamps = [now] * len(keys)
+    asyncio.run(scanner.scan(None, m))
+    active = scanner.results[m]
+    assert active["basis"] == day and active["at"] == now.isoformat()
+    assert active["plans"] == locked and active["valid"] == len(keys)
+
+
 @pytest.mark.parametrize("m", SYMBOLS)
 @pytest.mark.parametrize("exit", ["target", "stop"])
 def test_monitor_to_sqlite_alerts_and_restart(monkeypatch, m, exit):
@@ -517,6 +559,31 @@ def test_early_close_and_next_day_migration(isolated):
     good = u.make_plan(u.screen(quote("US", dt)), day, dt)
     app.put("market82", {"US": dict(day=day, plans=[stale, good])})
     assert u.Scanner(app).results["US"]["plans"] == [good]
+
+
+@pytest.mark.parametrize("m,minute", [("CN", 10), ("HK", 0)])
+def test_preopen_rollover_repairs_missing_only(monkeypatch, m, minute):
+    from unittest.mock import AsyncMock
+
+    dt = tick(m).replace(hour=9, minute=minute)
+    key, missing = SYMBOLS[m], "sh600000" if m == "CN" else "hk00005"
+    row = quote(m, dt) | {"volume": 0, "amount": 0}
+    monkeypatch.setattr(
+        u.feeds, "quotes", lambda _, group: {key: row} if key in group else {}
+    )
+    alt = AsyncMock(return_value={})
+    monkeypatch.setattr(u.sources, "pull", alt)
+    status = {"asOf": dt.isoformat()}
+
+    async def get():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200))
+        ) as c:
+            return await u.quotes(c, [key, missing], status)
+
+    assert asyncio.run(get()) == {key: row}
+    assert alt.await_count == 1 and alt.await_args.args[2] == [missing]
+    assert status.get("repair", 0) == 0
 
 
 @pytest.mark.parametrize("age,recover", [(21, True), (1440, True), (1, False)])

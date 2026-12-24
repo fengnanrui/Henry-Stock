@@ -155,6 +155,15 @@ def close_time(m, basis):
     return cal.session_close(cal.date_to_session(basis))
 
 
+def asian_preopen(m, basis, target, dt):
+    # Feeds may switch to today's date even before the auction starts.
+    return (
+        m in ("CN", "HK")
+        and basis != target
+        and target == str(dt.astimezone(feeds.tz(m)).date())
+    )
+
+
 def closing_quote(m, stamp, close):
     # Mainland snapshots often carry a 16:15 or 16:30 publication stamp.
     # Never accept a prior intraday print or an extended-hours US price.
@@ -283,7 +292,7 @@ async def quotes(client, keys, progress):
     if not m:
         progress["secondary"] = 0
         return rows
-    basis, _ = session(m, now)
+    basis, target = session(m, now)
     opened = feeds.active(m, now)
     close = close_time(m, basis)
 
@@ -298,11 +307,11 @@ async def quotes(client, keys, progress):
     # Keep missing codes first. Don't retry suspended stocks or erase conflicts.
     # A current auction print is not a missing prior close. Keep the
     # matched-level inputs for V1 instead of replacing them with a retry.
-    auction = m == "CN" and now.hour == 9 and 15 <= now.minute < 30
+    preopen = asian_preopen(m, basis, target, now)
     repair = [
         k
         for k, r in rows.items()
-        if not (auction and r.get("stamp", "")[:10] == str(now.date()))
+        if not (preopen and r.get("stamp", "")[:10] == target)
         and reason(r) in ("date", "stale", "unclosed")
     ]
     if repair:
@@ -615,13 +624,11 @@ class Scanner:
             self.app.dual.observe(rows, basis, now, len(keys))
         previous = self.results.get(m, {})
         if (
-            m == "CN"
-            and now.hour == 9
-            and 15 <= now.minute < 30
+            asian_preopen(m, basis, target, now)
             and previous.get("day") == target
             and previous.get("basis") == basis
             and previous.get("valid")
-            and any(r.get("stamp", "")[:10] == local_day for r in rows.values())
+            and any(r.get("stamp", "")[:10] == target for r in rows.values())
         ):
             # Preserve the confirmed closing ranking until the regular session.
             # The auction observations above never create or displace a plan.
