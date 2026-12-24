@@ -8,7 +8,7 @@ import re
 import time
 import xml.etree.ElementTree as XML
 import zipfile
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import feeds
@@ -164,6 +164,12 @@ def asian_preopen(m, basis, target, dt):
     )
 
 
+def lunch_break(m, dt):
+    # The HK noon half-day close is not a trading break.
+    minute = dt.astimezone(timezone.utc).replace(second=0, microsecond=0)
+    return m in ("CN", "HK") and feeds.calendar(m).is_break_minute(minute)
+
+
 def closing_quote(m, stamp, close):
     # Mainland snapshots often carry a 16:15 or 16:30 publication stamp.
     # Never accept a prior intraday print or an extended-hours US price.
@@ -308,10 +314,12 @@ async def quotes(client, keys, progress):
     # A current auction print is not a missing prior close. Keep the
     # matched-level inputs for V1 instead of replacing them with a retry.
     preopen = asian_preopen(m, basis, target, now)
+    paused = lunch_break(m, now)
     repair = [
         k
         for k, r in rows.items()
-        if not (preopen and r.get("stamp", "")[:10] == target)
+        if not paused
+        and not (preopen and r.get("stamp", "")[:10] == target)
         and reason(r) in ("date", "stale", "unclosed")
     ]
     if repair:
@@ -553,6 +561,18 @@ class Scanner:
         dt = self.app.now()
         basis, target = session(m, dt)
         self.close_resume.pop(m, None)
+        paused = lunch_break(m, dt)
+        prior_result = self.results.get(m, {})
+        keep = (
+            prior_result.get("day") == target
+            and prior_result.get("basis") == basis
+            and prior_result.get("valid")
+        )
+        dual = getattr(self.app, "dual", None) if m == "CN" else None
+        if paused and keep and (dual is None or dual.rows):
+            # The morning list remains valid for display. A cold V1 engine
+            # may still need a single snapshot to prepare its daily inputs.
+            return
         if basis != target and m in ("HK", "US"):
             # The HK auction and US closing prints arrive after the session
             # boundary. Don't lock a top five from only the first publishers.
@@ -609,8 +629,17 @@ class Scanner:
         # The event loop's timeout may stop during system sleep on macOS.
         # Discard a split batch instead of mixing pre-sleep and new quotes.
         elapsed = now.timestamp() - quote_start.timestamp()
-        if not 0 <= elapsed <= 180 or session(m, now) != (basis, target):
+        on_break = lunch_break(m, now)
+        if (
+            not 0 <= elapsed <= 180
+            or session(m, now) != (basis, target)
+            or (paused and not on_break)
+        ):
             self.wakes[m].set()
+            return
+        if dual is not None:
+            dual.observe(rows, basis, now, len(keys), paused=on_break)
+        if on_break and keep:
             return
         opened = feeds.active(m, now)
         close = close_time(m, basis)
@@ -623,8 +652,6 @@ class Scanner:
                 rejected[reason] = rejected.get(reason, 0) + 1
                 if rejected[reason] <= 5:
                     samples.setdefault(reason, []).append(code)
-        if m == "CN" and hasattr(self.app, "dual"):
-            self.app.dual.observe(rows, basis, now, len(keys))
         previous = self.results.get(m, {})
         if (
             asian_preopen(m, basis, target, now)
@@ -709,9 +736,13 @@ class Scanner:
         # observe() can retire plans while a batch is fetching. This batch
         # may already have sampled the replacement before the vacancy existed.
         # Fill only earlier vacancies; the exit wakes a fresh scan for the rest.
-        retired = sum(p["code"] in active_at_start for p in ended)
+        deferred = sum(p["code"] in active_at_start for p in ended)
+        if on_break:
+            # Cold start: rank available morning quotes, but leave any
+            # vacancy for the first fresh afternoon scan.
+            deferred = 5 - len(plans)
         plans, waiting = fill_slots(
-            plans, ended, ranked, target, now, 5 if unsettled else retired
+            plans, ended, ranked, target, now, 5 if unsettled else deferred
         )
         refill_exit = exit_time.isoformat() if exit_time else None
         refill_rounds = 0
@@ -733,7 +764,7 @@ class Scanner:
             at=now.isoformat(),
             closingPending=unsettled,
             startedAt=quote_start.isoformat(),
-            deferredSlots=retired,
+            deferredSlots=deferred,
             refillAfter=floor.isoformat() if floor else None,
             refillExit=refill_exit,
             refillRounds=refill_rounds,
@@ -771,6 +802,9 @@ class Scanner:
     def pace(self, m):
         if m in self.close_resume:
             return max(1, (self.close_resume[m] - self.app.now()).total_seconds())
+        if lunch_break(m, self.app.now()):
+            # loop() also wakes on the exchange's transition back to open.
+            return 3600
         r = self.results.get(m, {})
         if r.get("closingPending"):
             return 90 if r.get("gapRounds", 0) < 3 else 3600

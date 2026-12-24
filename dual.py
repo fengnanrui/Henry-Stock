@@ -460,8 +460,11 @@ class Engine:
         self.minute = {}
         self.retry = 0
 
-    def observe(self, rows, basis, now, total):
+    def observe(self, rows, basis, now, total, *, paused=False):
         self.rows = rows
+        if paused:
+            # Morning quotes can warm the daily inputs, not the live breadth.
+            return
         self.live = breadth(rows, basis, now, total)
         if now.hour == 9 and 20 <= now.minute < 25:
             # Auction estimates are for display only. Never treat prior closes as matched prints.
