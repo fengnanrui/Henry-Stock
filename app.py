@@ -583,18 +583,25 @@ async def aux_watch(client):
 
 def monitor_gap(start, end):
     """Report missing poll coverage once, without manufacturing trade events."""
-    if end - start < timedelta(seconds=90):
+    limit = timedelta(seconds=CONFIG["alerts"]["fresh"])
+    if end - start <= limit:
         return
     markets = []
-    # Check actual session minutes, including lunch and US overnight sessions.
-    # Limit the walk after long suspension to the most recent day.
+    # Count only consecutive trading seconds. A pause spanning lunch or
+    # the open can be long while its live portion is still within budget.
     for market, name in universe.MARKETS.items():
         t = max(start, end - timedelta(days=1))
-        while t + timedelta(seconds=90) <= end:
-            if active(market, t) and active(market, t + timedelta(seconds=89)):
+        live_since = None
+        while t < end:
+            boundary = t.replace(second=0, microsecond=0) + timedelta(minutes=1)
+            if active(market, t):
+                live_since = live_since or t
+            else:
+                live_since = None
+            if live_since and min(boundary, end) - live_since > limit:
                 markets.append(name)
                 break
-            t += timedelta(minutes=1)
+            t = boundary
     if markets:
         log(
             end.date().isoformat(),

@@ -741,6 +741,33 @@ def test_gap_notice_deduplicates_and_excludes_closed_periods(isolated):
     assert len(app.logrows()) == 2 and "美股" in app.logrows()[0][2]
 
 
+def test_live_poll_gap_outlasts_quote_freshness_on_hk_half_day(isolated):
+    app = isolated
+    start = datetime.fromisoformat("2026-12-24T11:54:58.277433+08:00")
+    end = datetime.fromisoformat("2026-12-24T11:55:55.776922+08:00")
+    app.monitor_gap(start, start + timedelta(seconds=30))
+    app.monitor_gap(start.replace(hour=12), end.replace(hour=12))
+    # A long wall-clock pause with only 20 seconds in the live session.
+    app.monitor_gap(start.replace(minute=59, second=40), end.replace(hour=12))
+    assert not app.logrows()
+    for _ in range(2):
+        app.monitor_gap(start, end)
+    assert len(app.logrows()) == 1
+    msg = app.logrows()[0][2]
+    assert "港股" in msg and "沪深京" not in msg and "美股" not in msg
+    assert "监测中断" in msg and "买入观察" not in msg and "卖出观察" not in msg
+
+
+def test_poll_gap_counts_only_live_seconds_across_open(isolated):
+    app = isolated
+    start = datetime.fromisoformat("2026-12-24T09:29:48+08:00")
+    app.monitor_gap(start, start + timedelta(seconds=40))
+    assert not app.logrows()
+    app.monitor_gap(start, start + timedelta(seconds=46))
+    assert len(app.logrows()) == 1
+    assert "沪深京、港股" in app.logrows()[0][2]
+
+
 def test_hk_indicative_price_is_not_a_close():
     closing = u.close_time("HK", DAY).astimezone(feeds.CN)
     after = closing + timedelta(minutes=12)
