@@ -15,10 +15,12 @@ async function v1Action(action, key) {
 function strategyView(original) {
   if (tab === 6 || !S.v1) return original();
   const v = S.v1, alerts = v.alerts || [], positions = Object.entries(v.book);
-  const pending = alerts.filter(a=>a.priority===0 && !a.ack).length;
+  const past = v.day && v.day !== S.today;
+  const readOnly = paired9() || past;
+  const pending = past || S.nas?.stale ? 0 : alerts.filter(a=>a.priority===0 && !a.ack).length;
   const menu = '<div class="strategySwitch">' +
     tabs7({original:"原策略", v1:"指令集 V1", compare:"双策略对比"},strategyMode,"selectStrategy")+
-    (pending ? button7("V1 紧急 "+pending,"selectStrategy('v1')","critical") : "<small>独立模拟 · 同时运行</small>") + "</div>";
+    (pending ? button7("V1 紧急 "+pending,"selectStrategy('v1')","critical") : paired9() ? "<small>NAS · 只读模拟</small>" : "<small>独立模拟 · 同时运行</small>") + "</div>";
   if (strategyMode==="original") return menu + original();
   const c=v.counts||{}, r=v.ranked||[], base=v.baseline?.day===v.day?v.baseline?.inputs:null;
   const b=v.breadth, market=v.market, orders=v.orders||[];
@@ -26,17 +28,17 @@ function strategyView(original) {
   const risk=positions.reduce((n,[,p])=>n+p.weight*Math.max(0,1-p.stop/p.cost),0);
   const stats = entries=>'<div class="dualStats">'+entries.map(([k,n])=>tile7(k, n??"—")).join("")+"</div>";
   const hero = '<section class="lead70 dualHero"><div class="row"><b>沪深 · 指令集 V1</b><span>'+esc(v.day||"等待交易日")+'</span></div><h2>'+
-    esc(v.phase||"准备行情")+'　'+(market ? (v.cap===0?"E":market.tier)+" 档 · 上限 "+(v.cap??market.cap)+"%" : "待 09:25 定档")+
-    '</h2><div>'+esc(v.progress)+'</div><div>'+esc(v.blocks?.join(" · ") || (v.at?"按条件监测 · "+clock82(v.at):"盘前仅核验数据"))+'</div></section>';
+    esc(past?"历史记录":v.phase||"准备行情")+'　'+(market ? (v.cap===0?"E":market.tier)+" 档 · 上限 "+(v.cap??market.cap)+"%" : "待 09:25 定档")+
+    '</h2><div>'+esc(past?"最近一次定档，仅供回看":v.progress)+'</div><div>'+esc(v.blocks?.join(" · ") || (v.at?"按条件监测 · "+clock82(v.at):"盘前仅核验数据"))+'</div></section>';
   const reminder=box7("提醒与收盘汇总", alerts.length ? alerts.slice().reverse().map(a=>
     '<div class="dualAlert"><b class="p'+a.priority+'">P'+a.priority+'</b><div>'+esc(a.code)+" · "+esc(a.msg)+
     "<br><small>"+esc(a.time)+" · #"+a.rule+" · "+(a.sent?(a.repeat?"已复提醒":"已入提醒队列"):"静默汇总")+"</small></div>"+
-    (a.ack?"已处理":button7("已处理","v1Action('ack',"+a.id+")"))+"</div>").join(""):'<p class="note">暂无触发。紧急提醒 5 分钟未处理会再提醒一次。</p>');
+    (a.ack?"已处理":readOnly?"只读":button7("已处理","v1Action('ack',"+a.id+")"))+"</div>").join(""):'<p class="note">暂无触发。紧急提醒 5 分钟未处理会再提醒一次。</p>');
   const funnel=box7("从全市场到候选",stats([["原始报价",c.input],["基础池",c.l1],["股东户数通过",c.r12],["财务筹码通过",c.l2],["技术通过",c.l3],["资金确认",c.l4]])+
     '<p class="note">东财披露 · F10 补齐 '+(c.recovered??"—")+' 只 · 核验缺项 '+(c.missing??"—")+' 只。腾讯报价及日线，腾讯 / 东财主力资金，新浪分钟线。缺项不放行。</p>'+
     (c.gaps?'<p class="note">'+Object.entries(c.gaps).slice(0,12).map(([k,v])=>esc(k+' '+v)).join(' · ')+'</p>':'')+
     table("股票 结果 前日/前二日主力(亿) 财报期 户数降幅 竞价 龙头例外",Object.entries(v.pool).map(([k,x])=>row(esc(x.name)+" "+esc(k),esc(v.checks?.[k]||"等待复核"),(v.previous?.[k]||[]).map(n=>fmt(n,3)).join(" / ")||"—",esc(x.period),pct(x.holders[1]),pct(v.auction?.[k]),
-      /^[a-z]{2}\d{6}$/.test(k)?button7(v.leaders.includes(k)?"取消龙头":"标为龙头","v1Action('leader','"+k+"')"):"—")).join(""))+
+      readOnly?(v.leaders.includes(k)?"已标记":"—"):/^[a-z]{2}\d{6}$/.test(k)?button7(v.leaders.includes(k)?"取消龙头":"标为龙头","v1Action('leader','"+k+"')"):"—")).join(""))+
     '<small>仅手动标记的龙头可在涨幅恰为 9% 时入选，仓位上限 3%。</small>');
   const plans=box7("买点计划 · 强度前两名可开仓",r.length?r.map((x,i)=>{
     const band=(p,m,n)=>fmt(p*m)+"–"+fmt(p*n);

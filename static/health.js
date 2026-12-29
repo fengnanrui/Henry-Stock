@@ -107,7 +107,7 @@ function diagnostics7() {
   const { rows, study } = healthStats();
   const json = JSON.stringify(
     {
-      version: "8.4.1",
+      version: "9.0.0",
       stamp: S.stamp,
       market: S.opened,
       quotes: rows.map(

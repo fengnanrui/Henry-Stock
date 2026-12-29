@@ -4,13 +4,14 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <link rel="icon" href="data:," />
-    <title>观潮 8.4.1 · 量化工作台</title>
+    <title>观潮 9.0.0 · 量化工作台</title>
     <link rel="stylesheet" href="/static/style.css" />
     <script src="/static/bridge.js"></script>
     <script src="/chart.js"></script>
     <script defer src="/static/app.js"></script>
     <link rel="stylesheet" href="/static/v2.css" />
     <script defer src="/static/report.js"></script>
+    <script defer src="/static/nas.js"></script>
     <script defer src="/static/sources.js"></script>
     <script defer src="/static/pro.js"></script>
     <link rel="stylesheet" href="/static/five.css" />
@@ -40,13 +41,13 @@
             stroke-width="2.8"
             stroke-linejoin="round"
           /></svg
-        >观潮 <small>8.4.1</small>
+        >观潮 <small>9.0.0</small>
       </div>
       <nav></nav>
       <div class="bottom">
         <button class="update-link" onclick="updates80.open()">检查更新</button>
         <div id="markets"></div>
-        <div class="local">◎　仅本机 · 模拟交易</div>
+        <div class="local">◎　研究记录 · 模拟交易</div>
       </div>
     </aside>
     <main>
@@ -58,12 +59,13 @@
       </header>
       <div class="clocks">
         <span id="clocks"></span
-        ><span>研究记录，不构成投资建议 · 本机模拟</span>
+        ><span class="terms9">研究记录，不构成投资建议 · 模拟交易</span><button id="nas9" onclick="go(9)">本机独立 · 连接 NAS</button>
       </div>
+      <div id="nas-note" role="status" hidden></div>
       <button id="release80" hidden onclick="updates80.open()"></button>
       <div id="page">
         <div class="boot5">
-          <b>观潮　8.4.1</b>
+          <b>观潮　9.0.0</b>
           <p>正在启动本地引擎…</p>
         </div>
       </div>

@@ -80,6 +80,10 @@ public class Main extends Activity {
  void js(String code){runOnUiThread(()->{if(!isDestroyed())web.evaluateJavascript(code,null);});}
  void toast(String msg){runOnUiThread(()->Toast.makeText(this,msg,Toast.LENGTH_SHORT).show());}
  void resumeMonitor(){
+   if(!Monitor.channelEnabled(this,Monitor.CHANNEL)||!Monitor.channelEnabled(this,Monitor.ALERT)){
+     toast("请在系统通知设置中启用观潮的行情监测和交易与到价提示");
+     return;
+   }
    try {startForegroundService(new Intent(this,Monitor.class));}
    catch(IllegalStateException | SecurityException e){toast("系统限制后台监测，请在前台使用");}
  }
@@ -155,8 +159,9 @@ public class Main extends Activity {
  }
  @Override public void onRequestPermissionsResult(int id,String[] p,int[] r){
    super.onRequestPermissionsResult(id,p,r);
-   if(id==10&&Monitor.allowed(this))toggle();
+   if(id==10&&Monitor.allowed(this)&&!Monitor.running)resumeMonitor();
    if(id==12&&Monitor.allowed(this)){remember(true);if(!Monitor.running)resumeMonitor();}
+   if((id==10||id==12)&&!Monitor.allowed(this))toast("通知未授权，后台监测未启动");
  }
  @Override protected void onStart(){
    super.onStart();Monitor.visible=true;Monitor.update();

@@ -27,3 +27,4 @@ android/local.properties
 *.idsig
 dist/
 build/
+*.pair

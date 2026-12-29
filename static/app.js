@@ -127,39 +127,55 @@ function notify() {
     ),
   );
 }
+function freshAlert(clock, stamp, session) {
+  const now = Date.parse(clock);
+  if (!Number.isFinite(now) ||
+      !/^\d\d-\d\d (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(stamp)) return false;
+  // The stored stamp is Beijing time. A US session can end on the next
+  // Beijing date, even in the next year. Never use the browser's local year.
+  const day = 86400000;
+  const local = now + 8 * 3600000;
+  const ymd = (t) => new Date(t).toISOString().slice(0, 10);
+  for (const t of [local, local - day]) {
+    const date = ymd(t);
+    if (date.slice(5) !== stamp.slice(0, 5)) continue;
+    if (session !== undefined && session !== date && session !== ymd(t - day)) return false;
+    const age = now - Date.parse(date + "T" + stamp.slice(6) + "+08:00");
+    return age >= 0 && age <= 30000;
+  }
+  return false;
+}
 async function sync() {
   while (busy) await new Promise((resolve) => setTimeout(resolve, 60));
   busy = true;
   try {
     S = await api("state");
+    nasStatus9();
     const latest = S.log[0]?.[0] || 0;
     if (lastId != null && latest > lastId) {
       const batch = [];
       if (S.log.length < 100 || lastId >= S.log[S.log.length-1][0]-1) {
-        batch.push(...S.log.filter(r=>r[0]>lastId).reverse());
+        batch.push(...S.log.filter(r=>r[0]>lastId).reverse()
+          .map(([id, t, msg, , , day]) => [id, t, msg, day]));
       } else {
         let cursor = lastId;
         while (cursor < latest) {
           const part = await api("alerts/"+cursor+"/"+latest);
           if (!part.length || part.at(-1)[0]<=cursor) throw Error("提醒同步中断");
-          batch.push(...part);
+          batch.push(...part.map(([id, t, msg, , day]) => [id, t, msg, day]));
           cursor = part.at(-1)[0];
         }
       }
       // Keep only the latest direction per plan. Never replay old entry
       // notifications as actionable after sleep.
       const recent = new Map();
-      for (const [id,t,msg] of batch) {
+      for (const [id,t,msg,day] of batch) {
         const match = msg.match(/ (\S+) · (?:买入|卖出)观察 · /);
         const key = match ? match[1] : id;
         recent.delete(key);
-        recent.set(key, [t,msg]);
+        recent.set(key, [t,msg,day]);
       }
-      const now = Date.parse(S.alertNow);
-      const pending = [...recent.values()].filter(([t])=>{
-        const age = now - Date.parse(S.alertNow?.slice(0,5)+t.replace(" ","T")+"+08:00");
-        return !Number.isFinite(now) || (age>=0 && age<31000);
-      });
+      const pending = [...recent.values()].filter(([t,,day]) => freshAlert(S.alertNow, t, day));
       const summary = "已同步 "+batch.length+" 条历史提醒，请查看信号记录";
       toast(pending.length ? pending.at(-1)[1] : summary);
       if (!phone && window.Notification?.permission==="granted") {
@@ -195,7 +211,7 @@ async function refresh() {
     await api("refresh", "POST");
     await sync();
     update();
-    toast(S.old ? "数据源不可用，已暂停" : "已请求最新行情");
+    toast(paired9() ? "已请求同步 NAS" : S.old ? "数据源不可用，已暂停" : "已请求最新行情");
   } finally {
     $("refresh").disabled = false;
   }
@@ -630,6 +646,8 @@ async function start() {
       if (phone)
         $("bell").textContent = phone.active() ? "停止后台" : "后台监测";
       if (
+        S?.nas?.revision === tick.nas?.revision &&
+        S?.nas?.stale === tick.nas?.stale &&
         S?.planRev === tick.planRev &&
         S?.universe?.rev === tick.universe &&
         S?.v1?.rev === tick.v1rev &&

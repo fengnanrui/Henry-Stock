@@ -6,6 +6,7 @@ import os
 import re
 import threading
 import traceback
+from datetime import datetime, timedelta
 
 ready = threading.Event()
 available = threading.Event()
@@ -27,47 +28,99 @@ def start(files, legacy, callback):
         ready.set()
 
 
-def visible(value):
+def visible(value, screen=True):
     global foreground
     foreground = value
+    if ready.is_set() and not failure:
+        import app
+
+        loop.call_soon_threadsafe(app.mirror.set_background, not screen)
 
 
-async def deliver(app, callback, state):
+def fresh_alert(now, row):
+    # The display stamp omits the year. US sessions can cross midnight in
+    # Beijing, including Dec 31 -> Jan 1. Only legacy rows lack a trading day.
+    stamp = row[1]
+    if not isinstance(stamp, str) or not re.fullmatch(
+        r"\d\d-\d\d \d\d:\d\d:\d\d", stamp
+    ):
+        return False
+    today = now.date()
+    for day in (today, today - timedelta(days=1)):
+        if day.isoformat()[5:] != stamp[:5]:
+            continue
+        if len(row) > 4 and row[4] not in (
+            day.isoformat(),
+            (day - timedelta(days=1)).isoformat(),
+        ):
+            return False
+        try:
+            at = datetime.fromisoformat(f"{day}T{stamp[6:]}").replace(tzinfo=now.tzinfo)
+        except ValueError:
+            return False
+        return 0 <= (now - at).total_seconds() <= 30
+    return False
+
+
+async def notification_batch(app, after, latest):
+    # Inspect the newest page even after a long disconnection. An older
+    # backlog or a failed post must not hide a newly triggered stop.
+    start = max(after, latest - 100)
+    rows = await app.alert_page(start, latest)
+    if not rows:
+        return []
+    stale, through = 0, after
+    if start > after:
+        stale, through = app.db.execute(
+            "select count(*),max(id) from alerts where id>? and id<=?", (after, start)
+        ).fetchone()
+    total = len(rows) + stale
+    now = app.mirror.alert_now() if hasattr(app, "mirror") else app.now()
+    recent = {}
+    for row in rows:
+        ident, _, msg, key = row[:4]
+        # Keep only the final phase of each plan, including a NAS plan.
+        plan = key.rsplit("-", 1)[0] if key.startswith("scan82-") else ident
+        recent.pop(plan, None)
+        if fresh_alert(now, row):
+            recent[plan] = (ident, msg)
+        else:
+            stale += 1
+            through = ident
+    if len(recent) > 8:
+        # Stay below the system's burst limit without reducing a fresh group
+        # of NAS alerts to the same generic notice as an expired backlog.
+        summary = f"已同步 {total} 条信号，{len(recent)} 条新提醒。请打开信号记录核对。"
+        detail = "\n".join(msg[:120] for _, msg in list(recent.values())[-12:])
+        return [(latest, summary + "\n" + detail)]
+    posts = list(recent.values())
+    if stale:
+        summary = f"已恢复同步 · {stale} 条历史信号，请打开信号记录核对最新状态"
+        posts.append((through, summary))
+    return sorted(posts)
+
+
+def watch_status(tick, pending):
+    if pending:
+        return "交易提示未送达，请检查系统通知权限及提示通道"
+    remote = tick.get("nas", {})
+    if remote.get("mode") == "nas":
+        if not remote.get("connected"):
+            return "尚未连通 NAS，等待恢复，期间可能漏报"
+        if remote.get("stale"):
+            return "NAS 行情暂停，等待新的有效报价"
+        return "NAS 已连接，锁屏时继续接收模拟提醒"
+    if tick.get("old", True):
+        return "本机等待有效行情，期间可能漏报"
+    return "本机监测中，锁屏时继续判断模拟买卖条件"
+
+
+async def deliver(app, callback, state, tick=None):
     """Advance the durable cursor only after Android accepts the post."""
-    latest = (await app.tick())["last"]
+    latest = (tick if tick is not None else await app.tick())["last"]
     if latest <= state["last"]:
         return
-    rows = await app.alert_page(state["last"], latest)
-    if not rows:
-        return
-    from datetime import datetime
-
-    now = app.now()
-    try:
-        stamp = datetime.fromisoformat(
-            str(now.year) + "-" + rows[0][1].replace(" ", "T")
-        ).replace(tzinfo=now.tzinfo)
-        delayed = state["pending"] or not 0 <= (now - stamp).total_seconds() <= 30
-    except ValueError:
-        delayed = True
-    if delayed or len(rows) > 8:
-        count = app.db.execute(
-            "select count(*) from alerts where id>? and id<=?", (state["last"], latest)
-        ).fetchone()[0]
-        rows = [
-            (latest, "", f"已恢复同步 · {count} 条历史信号，请打开信号记录核对最新状态")
-        ]
-    else:
-        # Only present the final phase of each plan within one poll.
-        latest_by_key = {
-            k.rsplit("-", 1)[0]: i for i, _, _, k in rows if k.startswith("scan82-")
-        }
-        rows = [
-            (i, t, msg)
-            for i, t, msg, k in rows
-            if not k.startswith("scan82-") or latest_by_key[k.rsplit("-", 1)[0]] == i
-        ]
-    for ident, _, msg in rows:
+    for ident, msg in await notification_batch(app, state["last"], latest):
         try:
             accepted = callback.push(int(ident), str(msg))
         except Exception:  # noqa: BLE001 -- a Java posting failure must not stop the engine
@@ -127,12 +180,18 @@ async def run(legacy, callback):
             delivery = {"last": (await app.tick())["last"], "pending": 0}
             app.put("alertDelivery", delivery)
         ready.set()
+        last_status = None
         while True:
             if foreground:
                 async with app.lifespan(app.app):
                     available.set()
                     while foreground:
-                        await deliver(app, callback, delivery)
+                        tick = await app.tick()
+                        await deliver(app, callback, delivery, tick)
+                        status = watch_status(tick, delivery["pending"])
+                        if status != last_status:
+                            callback.session(status)
+                            last_status = status
                         await asyncio.sleep(0.85)
                     available.clear()
             await asyncio.sleep(0.25)
@@ -185,4 +244,6 @@ def reconnected():
     import app
 
     if ready.is_set() and not failure and available.is_set():
-        loop.call_soon_threadsafe(app.reconnect.set)
+        loop.call_soon_threadsafe(
+            app.mirror.kick.set if app.mirror.paired else app.reconnect.set
+        )

@@ -87,7 +87,10 @@ function providersPage() {
     page.innerHTML = `<div class="toolbar"><h2>行情设置</h2><label>快照偏好　<select id="preference" onchange="preference(this.value)"><option value="auto">自动择优</option><option value="qq">优先腾讯</option><option value="sina">优先新浪</option></select></label><button class="primary" onclick="refresh()">立即采集</button></div><div id="provider-body"></div>`;
   if (document.activeElement !== $("preference"))
     $("preference").value = S.preference;
-  $("provider-body").innerHTML =
+  $("preference").parentElement.hidden=paired9();
+  $("preference").disabled=paired9();
+  $("preference").closest(".toolbar").querySelector("button").textContent=paired9()?"同步 NAS":"立即采集";
+  $("provider-body").innerHTML = nasPanel9() +
     `<div class="market-health">${summary}<div><small>异常价差</small><strong>${conflicts.length}</strong><small>已暂停相关触发</small></div></div>
  <p class="note">交易时段按交易所时间计算，超过 ${S.fresh} 秒或跨源相差超 1%（相隔 5 秒内）暂停相关触发。自动模式优先新鲜的授权报价。<button class="link" onclick="go(1)">查看逐股来源 →</button></p>
  ${conflicts.length ? '<p class="banner warn">需核对 ' + conflicts.map((x) => esc(x.name)).join("、") + "</p>" : ""}

@@ -637,6 +637,13 @@ class Scanner:
         ):
             self.wakes[m].set()
             return
+        # Let the NAS audit sample existing rows for exited plans as well.
+        # An unavailable audit must never delay a trading decision or its log.
+        if observer := getattr(self.app, "audit_quotes", None):
+            try:
+                observer(m, basis, rows, now)
+            except Exception:
+                LOG.exception("quote audit %s", m)
         if dual is not None:
             dual.observe(rows, basis, now, len(keys), paused=on_break)
         if on_break and keep:

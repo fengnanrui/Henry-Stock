@@ -691,3 +691,20 @@ footer {
     height: 200px;
   }
 }
+
+/* Primary source and private pairing */
+#nas9 { color:#34528d; background:#e5ecfa; font-weight:600; padding:5px 10px; border:0; font-size:12px; border-radius:16px; }
+#nas9.linked { color:#056650; background:#dcf4ec; }
+#nas9.paused { color:#914708; background:#ffebda; }
+#nas-note { margin:6px 0; padding:10px 14px; background:#fff2da; color:#884915; border-radius:10px; }
+.nas-panel { margin:10px 0 16px; }
+.nas-counts { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px; }
+.nas-counts div { display:grid; gap:3px; background:#f3f6fd; border-radius:9px; padding:10px; }
+.nas-counts small { color:#506388; font-size:12px; }
+.nas-entry,.nas-controls { display:flex; gap:10px; flex-wrap:wrap; }
+.nas-entry input { display:block; width:100%; min-width:0; padding:12px; }
+#nas-result { color:#a04317; overflow-wrap:anywhere; }
+@media(max-width:600px){ .nas-counts div {padding:6px;} .nas-counts strong {font-size:12px;} .nas-counts small {font-size:11px;} }
+
+.clocks .terms9 { margin-left:auto; align-self:center; }
+@media(max-width:600px){ .clocks .terms9 {order:2;font-size:10px;} }

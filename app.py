@@ -21,11 +21,11 @@ import adapter
 import daybook
 import dual as comparison
 import inspection
+import nas_link
 import research
 import sources
 import strategy
 import universe
-from updater import channel, ROOT
 from config import CONFIG
 from execution import phase
 from feeds import (
@@ -52,6 +52,7 @@ from feeds import (
 )
 from operations import Store
 from plan import BF, BOOK, CORE, CY, KC, SH, SZ, YK, BaseModel, Plan, evaluate, mins
+from updater import ROOT, channel
 
 (ROOT / "local").mkdir(exist_ok=True)
 db = sqlite3.connect(os.environ.get("DESK_DB", ROOT / "local/desk.db"))
@@ -299,9 +300,10 @@ def session_day(dt):
     ]
 
 
-def logrows(limit=100):
+def logrows(limit=100, *, include_day=False):
+    day = ",a.day" if include_day else ""
     return db.execute(
-        """select a.id,a.stamp,a.msg,e.level,e.id from alerts a left join evidence e on a.k='v2-'||e.id order by a.id desc limit ?""",
+        f"""select a.id,a.stamp,a.msg,e.level,e.id{day} from alerts a left join evidence e on a.k='v2-'||e.id order by a.id desc limit ?""",
         (limit,),
     ).fetchall()
 
@@ -996,10 +998,33 @@ async def research_watch(c):
         await asyncio.sleep(30 if bars else 8)
 
 
+mirror = nas_link.Mirror(sys.modules[__name__], ROOT / "local")
+is_primary = False
+
+
+async def run_local():
+    """Only one engine owns automatic selections on this device."""
+    c = app.state.client
+    first_poll.clear()
+    reconnect.clear()
+    scan.update(phase="等待首轮报价", queued=False, checked=None)
+    wake.clear()
+    async with asyncio.TaskGroup() as group:
+        for job in (
+            watch,
+            aux_watch,
+            desk.loop,
+            desk.capital.loop,
+            background,
+            dual.loop,
+        ):
+            group.create_task(job(c))
+        for m in universe.MARKETS:
+            group.create_task(scanner.loop(c, m))
+
+
 @asynccontextmanager
 async def lifespan(app):
-    import sys
-
     network = None
     if hasattr(sys, "getandroidapilevel"):
         import handset
@@ -1009,27 +1034,16 @@ async def lifespan(app):
         trust_env=False, transport=network, headers={"User-Agent": "Mozilla/5.0"}
     ) as c:
         app.state.client = c
-        first_poll.clear()
-        reconnect.clear()
-        scan.update(phase="等待首轮报价", queued=False, checked=None)
-        wake.clear()
-        tasks = [
-            asyncio.create_task(job(c))
-            for job in (
-                watch,
-                aux_watch,
-                desk.loop,
-                desk.capital.loop,
-                background,
-                dual.loop,
-            )
-        ]
-        tasks.extend(asyncio.create_task(scanner.loop(c, m)) for m in universe.MARKETS)
-        tasks.append(asyncio.create_task(channel.periodic()))
-        yield
-        for job in tasks:
-            job.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        update_task = None if is_primary else asyncio.create_task(channel.periodic())
+        mirror.start()
+        try:
+            yield
+        finally:
+            async with mirror.change:
+                await mirror.stop()
+            if update_task:
+                update_task.cancel()
+                await asyncio.gather(update_task, return_exceptions=True)
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -1062,6 +1076,29 @@ async def local(request: Request, call_next):
             or "transfer-encoding" in request.headers
         ):
             return JSONResponse({"detail": "请求大小超限"}, 413)
+    if (
+        mirror.paired
+        and request.method != "GET"
+        and request.url.path.startswith(
+            (
+                "/api/handbook",
+                "/api/auto/",
+                "/api/v1/",
+                "/api/inspect",
+                "/api/sources/",
+                "/api/paper",
+                "/api/rule/",
+                "/api/add/",
+                "/api/legacy/",
+                "/api/first/",
+                "/api/generate",
+                "/api/radar/",
+            )
+        )
+    ):
+        return JSONResponse(
+            {"detail": "NAS 计划为只读，修改本机策略请先切换到独立模式"}, 409
+        )
     response = await call_next(request)
     response.headers.update(
         {
@@ -1160,8 +1197,38 @@ async def playback(i: int, day: str = "sample"):
     )
 
 
+@app.post("/api/nas/pair")
+async def pair_nas(request: Request):
+    try:
+        code = (await request.json())["code"]
+        if not isinstance(code, str) or len(code) > 4096:
+            fail("请使用观潮 NAS 配对码")
+        await mirror.switch(code)
+    except (
+        OSError,
+        httpx.HTTPError,
+        ValueError,
+        TypeError,
+        IndexError,
+        KeyError,
+        TimeoutError,
+    ):
+        fail("未能验证 NAS，请核对私网连接、时间与配对码。原配置已保留。")
+    return True
+
+
+@app.post("/api/nas/local")
+async def independent():
+    if mirror.paired:
+        await mirror.switch(None)
+    return True
+
+
 @app.post("/api/scan/{m}")
 async def rescan_market(m: str):
+    if mirror.paired:
+        mirror.kick.set()
+        return True
     return scanner.request(m)
 
 
@@ -1221,7 +1288,7 @@ async def state():
         s.update(branch="待更新", at=None)
         for w in s["windows"]:
             w["status"] = "非计划日"
-    logs = logrows()
+    logs = logrows(include_day=True)
     auction = get("auction", {})
     if auction.get("day") != dt.strftime("%Y%m%d"):
         auction = {}
@@ -1237,7 +1304,7 @@ async def state():
     )
     health = coverage(dt, old, opened)
     book_state = ledger()
-    return dict(
+    result = dict(
         **s,
         planRev=desk.rev,
         handbook=desk.view(dt),
@@ -1281,6 +1348,7 @@ async def state():
         fresh=CONFIG["alerts"]["fresh"],
         rangeEnd=str(calendar("CN").last_session.date()),
     )
+    return mirror.overlay(result)
 
 
 @app.post("/api/radar/{flag}")
@@ -1302,12 +1370,17 @@ async def inspect_again():
 
 @app.post("/api/refresh")
 async def update():
+    if mirror.paired:
+        mirror.kick.set()
+        return True
     await refresh(app.state.client)
     return True
 
 
 @app.get("/api/current-plan")
 async def current_plan():
+    if mirror.paired:
+        return mirror.overlay({}).get("handbook")
     return desk.view(now())
 
 
@@ -1628,21 +1701,25 @@ async def older_alerts(before: int):
 @app.get("/api/alerts/{after}/{through}")
 async def alert_page(after: int, through: int):
     return db.execute(
-        "select id,stamp,msg,k from alerts where id>? and id<=? order by id limit 100",
+        "select id,stamp,msg,k,day from alerts where id>? and id<=? order by id limit 100",
         (after, through),
     ).fetchall()
 
 
 @app.get("/api/tick")
 async def tick():
+    remote = mirror.view if mirror.paired else {}
     return {
         "build": "MoneyEarn-" + CONFIG["version"],
         "revision": scan["revision"],
-        "planRev": desk.rev,
-        "universe": scanner.revision,
-        "v1rev": dual.rev,
-        "stamp": snapshot.get("stamp"),
-        "old": snapshot.get("offline", True),
+        "planRev": remote.get("planRev", desk.rev),
+        "universe": remote.get("universe", {}).get("rev", scanner.revision),
+        "v1rev": remote.get("v1", {}).get("rev", dual.rev),
+        "stamp": remote.get("stamp", snapshot.get("stamp")),
+        "nas": mirror.info(),
+        "old": mirror.info()["stale"]
+        if mirror.paired
+        else snapshot.get("offline", True),
         "last": db.execute("select max(id) from alerts").fetchone()[0] or 0,
         "version": get("planVersion"),
     }

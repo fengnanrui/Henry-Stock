@@ -65,7 +65,9 @@ def build(device, base, out):
                 or (
                     f.endswith(".py")
                     and "/" not in f
-                    and f not in {"broker.py", "tickets.py"}
+                    and f not in {
+                        "broker.py", "tickets.py", "nas_server.py", "nas_audit.py"
+                    }
                 )
             ):
                 w.write(ROOT / f, f)
@@ -73,6 +75,7 @@ def build(device, base, out):
             "bootstrap.py",
             "updater.py",
             "app.py",
+            "nas_link.py",
             packages + "ecdsa/__init__.py",
             "runtime/bin/python3.12" if mac else "runtime/python.exe",
         ):

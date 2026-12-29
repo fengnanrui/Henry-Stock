@@ -667,7 +667,7 @@ async function wave7(n = size7) {
 function render7() {
   const b = book7();
   if (!b) {
-    page.innerHTML = '<div class="card">正在准备交易日历与行情…</div>';
+    page.innerHTML = paired9() ? nasPanel9() : '<div class="card">正在准备交易日历与行情…</div>';
     return;
   }
   page.innerHTML =
@@ -680,11 +680,11 @@ let venue82 = "CN";
 const currency82 = {CN:"元",HK:"港元",US:"美元"};
 const phases82 = {watch:"等待突破",triggered:"突破已提醒",invalid:"条件失效",target:"止盈已提醒",stop:"止损已提醒"};
 const clock82 = s => s?.slice(5,19).replace("T"," ") || "—";
-const fresh82 = p => p.seen && Math.abs(Date.now()-Date.parse(p.seen))<=30000;
+const fresh82 = p => !S.nas?.stale && p.seen && Math.abs((Date.parse(S.alertNow)||Date.now())-Date.parse(p.seen))<=30000;
 function select82(m){ venue82=m; update(); }
 async function refresh82(){
   const ok=await api("scan/"+venue82,"POST");
-  toast(ok?"已启动全量扫描":"正在扫描或距上次请求不足 30 秒");
+  toast(paired9()?"已请求同步 NAS":ok?"已启动全量扫描":"正在扫描或距上次请求不足 30 秒");
   await sync(); update();
 }
 function details82(i,ended=false){
@@ -788,5 +788,5 @@ function world82(mode){
     if(mode==="stocks")body+=`<h3>本轮强势榜</h3><p class="note">盘中约每 5 分钟重扫。涨幅 1% 至不足 9%，股价至少 1，日内位置 ≥65%，成交额至少 ${{CN:"1 亿元",HK:"3,000 万港元",US:"5,000 万美元"}[m]}。按日内位置、涨幅和成交额综合打分。榜单变化不改已生成的触发价。</p>${table("标的 涨幅 日内位置 得分",r.leaders.map(x=>row(esc(x.name)+"<br><small>"+esc(x.code)+"</small>",pct(x.change),x.strength+"%",x.score)).join(""))}`;
   }
   return box7(mode==="plan"?"三地自动计划":"全市场选股",`<div class="world82">${body}<p class="note">独立模拟观察，不修改 A 股竞价定档或自动下单。</p></div>`,
-      home?nav7("查看选股",1):busy?tag("扫描中","blue"):button7("重扫 "+markets[m],"refresh82()","primary"));
+      home?nav7("查看选股",1):busy?tag("扫描中","blue"):button7(paired9()?"同步 NAS":"重扫 "+markets[m],"refresh82()","primary"));
 }

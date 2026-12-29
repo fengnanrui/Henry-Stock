@@ -3,8 +3,10 @@ import base64
 import hashlib
 import io
 import json
+import re
 import time
 import zipfile
+from pathlib import Path
 
 import httpx
 import pytest
@@ -15,7 +17,21 @@ import bootstrap
 
 # Exercise the actual release as the target, with an older installed client.
 TARGET = u.CURRENT
-PREVIOUS = "8.3"
+PREVIOUS = "8.4.1"
+
+
+def test_release_versions_agree():
+    root = Path(__file__).resolve().parents[1]
+    android = (root / "android/build.gradle").read_text(encoding="utf-8")
+    mac = (root / "install-mac.command").read_text(encoding="utf-8")
+    assert u.version(TARGET) > u.version(PREVIOUS)
+    assert f"versionName '{TARGET}'" in android
+    assert f'CFBundleShortVersionString string {TARGET}"' in mac
+    code = int(re.search(r"versionCode\s+(\d+)", android)[1])
+    assert code > 86
+    assert f'CFBundleVersion string {code}"' in mac
+    for page in ("index.html", "health.js", "radar.js"):
+        assert TARGET in (root / "static" / page).read_text(encoding="utf-8")
 
 
 @pytest.fixture

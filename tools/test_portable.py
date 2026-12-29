@@ -23,6 +23,10 @@ def run():
             u.fetch(u.urls("direct", data)["GitHub"], out, data["files"][u.DEVICE])
         folder = home / "app"
         bootstrap.unpack(package, folder)
+        if not (folder / "nas_link.py").is_file() or any(
+            (folder / name).exists() for name in ("nas_server.py", "nas_audit.py")
+        ):
+            raise RuntimeError("incorrect NAS components in desktop package")
         exe = bootstrap.interpreter(folder)
         env = dict(os.environ, DESK_DB=":memory:", GUANCHAO_HOME=str(folder))
         with subprocess.Popen(
