@@ -63,36 +63,46 @@ def fresh_alert(now, row):
 
 
 async def notification_batch(app, after, latest):
-    # Inspect the newest page even after a long disconnection. An older
-    # backlog or a failed post must not hide a newly triggered stop.
-    start = max(after, latest - 100)
-    rows = await app.alert_page(start, latest)
-    if not rows:
-        return []
-    stale, through = 0, after
-    if start > after:
-        stale, through = app.db.execute(
-            "select count(*),max(id) from alerts where id>? and id<=?", (after, start)
-        ).fetchone()
-    total = len(rows) + stale
+    # Page through the local outbox. A page boundary says nothing about age.
+    stale = total = 0
+    through = after
     now = app.mirror.alert_now() if hasattr(app, "mirror") else app.now()
     recent = {}
-    for row in rows:
-        ident, _, msg, key = row[:4]
-        # Keep only the final phase of each plan, including a NAS plan.
-        plan = key.rsplit("-", 1)[0] if key.startswith("scan82-") else ident
-        recent.pop(plan, None)
-        if fresh_alert(now, row):
-            recent[plan] = (ident, msg)
-        else:
-            stale += 1
-            through = ident
-    if len(recent) > 8:
-        # Stay below the system's burst limit without reducing a fresh group
-        # of NAS alerts to the same generic notice as an expired backlog.
+    while after < latest:
+        rows = await app.alert_page(after, latest)
+        if not rows or rows[-1][0] <= after:
+            return []
+        total += len(rows)
+        after = rows[-1][0]
+        for row in rows:
+            ident, _, msg, key = row[:4]
+            # Keep only the final phase of each plan, including a NAS plan.
+            plan = key.rsplit("-", 1)[0] if key.startswith("scan82-") else ident
+            recent.pop(plan, None)
+            if fresh_alert(now, row):
+                recent[plan] = (ident, msg)
+            else:
+                stale += 1
+                through = ident
+    if len(recent) + bool(stale) > 8:
+        # Pack complete lines with room for the header. Android measures
+        # text in UTF-16 units. Only the final post can acknowledge the tail.
         summary = f"已同步 {total} 条信号，{len(recent)} 条新提醒。请打开信号记录核对。"
-        detail = "\n".join(msg[:120] for _, msg in list(recent.values())[-12:])
-        return [(latest, summary + "\n" + detail)]
+        # The locked device truncated EXTRA_BIG_TEXT at 1024 UTF-16 units.
+        budget = 1024 - len(summary.encode("utf-16-le")) // 2
+        posts, lines, units = [], [], 0
+        for ident, msg in recent.values():
+            size = 1 + len(msg.encode("utf-16-le")) // 2
+            if lines and units + size > budget:
+                posts.append((last, "\n".join([summary, *lines])))
+                if len(posts) == 8:
+                    return posts
+                lines, units = [], 0
+            lines.append(msg)
+            units += size
+            last = ident
+        posts.append((latest, "\n".join([summary, *lines])))
+        return posts
     posts = list(recent.values())
     if stale:
         summary = f"已恢复同步 · {stale} 条历史信号，请打开信号记录核对最新状态"

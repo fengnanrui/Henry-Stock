@@ -62,7 +62,11 @@ def desk():
     )
 
     def deliver(accept=True):
-        callback = SimpleNamespace(push=lambda i, text: sent.append((i, text)) or accept)
+        def push(i, text):
+            sent.append((i, text))
+            return accept(i) if callable(accept) else accept
+
+        callback = SimpleNamespace(push=push)
         asyncio.run(handset.deliver(fake, callback, state))
 
     yield db, state, sent, deliver
@@ -106,17 +110,72 @@ def test_recovered_android_alerts_preserve_fresh_exit(desk, count):
     assert sum(text == "sell" for _, text in sent) == 1
 
 
-def test_simultaneous_live_alerts_are_not_an_expired_backlog(desk):
+@pytest.mark.parametrize("count", [10, 13, 101])
+def test_simultaneous_live_alerts_are_not_an_expired_backlog(desk, count):
     db, state, sent, deliver = desk
+    messages = [
+        f"美股 · 自测 usT{i} · 卖出观察 · 止损 123.45 · 模拟计划 · NAS"
+        for i in range(1, count + 1)
+    ]
     db.executemany(
         "insert into alerts values (?, '01-01 00:00:01', ?, ?, '2026-12-31')",
-        [(i, f"stock {i}", f"scan82-nas.source.usT{i}-stop") for i in range(1, 11)],
+        [
+            (i, msg, f"scan82-nas.source.usT{i}-stop")
+            for i, msg in enumerate(messages, 1)
+        ],
     )
     deliver()
     deliver()
-    assert state == {"last": 10, "pending": 0}
-    assert len(sent) == 1 and "10 条新提醒" in sent[0][1]
-    assert all(f"stock {i}" in sent[0][1] for i in range(1, 11))
+    assert state == {"last": count, "pending": 0}
+    assert f"{count} 条新提醒" in sent[0][1]
+    assert all(len(text.encode("utf-16-le")) <= 1024 * 2 for _, text in sent)
+    assert [line for _, text in sent for line in text.splitlines()[1:]] == messages
+
+
+def test_failed_group_retries_only_unconfirmed_alerts_with_full_nas_text(desk):
+    db, state, sent, deliver = desk
+    messages = [f"usT{i} · 卖出观察 · {'📈' * 110}止损 · NAS" for i in range(48)]
+    db.executemany(
+        "insert into alerts values (?, '01-01 00:00:01', ?, ?, '2026-12-31')",
+        [
+            (i, msg, f"scan82-nas.source.usT{i}-stop")
+            for i, msg in enumerate(messages, 2)
+        ],
+    )
+    db.executemany(
+        "insert into alerts values (?, '12-31 19:00:00', 'expired', ?, '2026-12-31')",
+        [(1, "before"), (50, "after")],
+    )
+    deliver(lambda _: len(sent) == 1)
+    assert len(sent) == 2
+    confirmed = sent[0][0]
+    assert state == {"last": confirmed, "pending": 50 - confirmed}
+    assert sent[0][1].splitlines()[1:] == messages[: confirmed - 1]
+    sent.pop()  # Failed post. Only the first group reached Android.
+    deliver()
+    deliver()
+    assert state == {"last": 50, "pending": 0}
+    assert all(len(text.encode("utf-16-le")) <= 1024 * 2 for _, text in sent)
+    assert [
+        line
+        for _, text in sent
+        for line in text.splitlines()
+        if line.endswith(" · NAS")
+    ] == messages
+
+
+def test_oversized_burst_resumes_at_last_posted_group(desk):
+    db, state, sent, deliver = desk
+    messages = [f"usT{i} · {'x' * 2100} · NAS" for i in range(10)]
+    db.executemany(
+        "insert into alerts values (?, '01-01 00:00:01', ?, ?, '2026-12-31')",
+        [(i, msg, f"nas-{i}") for i, msg in enumerate(messages, 1)],
+    )
+    deliver()
+    assert state["last"] == len(sent) == 8
+    deliver()
+    assert state["last"] == len(sent) == 10
+    assert [text.splitlines()[-1] for _, text in sent] == messages
 
 
 def test_lock_screen_status_distinguishes_source_and_delivery():
