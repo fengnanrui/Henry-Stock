@@ -4,6 +4,7 @@ import asyncio
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 import feeds
@@ -80,6 +81,52 @@ def test_refill_refreshes_pre_exit_quote_and_uses_new_high(monkeypatch, market):
         clock.now += timedelta(seconds=20)
         assert u.advance(replacement, sample(offset, px=price), clock.now) is None
     assert replacement["phase"] == "invalid"
+
+
+@pytest.mark.parametrize("market", ["CN", "HK", "US"])
+@pytest.mark.parametrize("fallback", ["fresh", "before_exit", "conflict", "close_only"])
+def test_cached_primary_repairs_only_the_vacancy(monkeypatch, market, fallback):
+    scanner, _, sample, _, key = setup_book(market)
+    calls = []
+
+    # At observation time the primary print is 21 seconds old, yet it is
+    # 13 seconds earlier than the vacancy. It is only suitable for ranking.
+    def primary(raw, keys):
+        return {k: sample(-13, code=k) for k in keys}
+
+    async def secondary(client, provider, keys):
+        calls.append((provider, keys))
+        return {
+            key: sample(
+                -1 if fallback == "before_exit" else 7,
+                hi=143.93,
+                px=143.17,
+                conflict=fallback == "conflict",
+                closeOnly=fallback == "close_only",
+            )
+        }
+
+    async def run():
+        transport = httpx.MockTransport(lambda req: httpx.Response(200, text="cached"))
+        async with httpx.AsyncClient(transport=transport) as client:
+            await scanner.scan(client, market)
+
+    async def no_wait(_):
+        pass
+
+    monkeypatch.setattr(u.feeds, "quotes", primary)
+    monkeypatch.setattr(u.sources, "pull", secondary)
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+    asyncio.run(run())
+    result = scanner.results[market]
+    assert calls == [("sina", [key])]
+    assert result["refillChecked"] == 1
+    if fallback == "fresh":
+        assert len(result["plans"]) == 5 and result["refillPending"] == 0
+        assert result["plans"][-1]["code"] == key
+        assert result["plans"][-1]["entry"] == 144.074
+    else:
+        assert len(result["plans"]) == 4 and result["refillPending"] == 1
 
 
 @pytest.mark.parametrize(

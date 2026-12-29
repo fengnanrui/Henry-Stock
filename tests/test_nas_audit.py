@@ -209,6 +209,58 @@ def test_bad_callback_isolated_and_rank_check(monkeypatch):
     assert n.check_rank(r) == "初始锁价不符"
 
 
+@pytest.mark.parametrize("market,prefix", [("CN", "sh60"), ("HK", "hk0"), ("US", "us")])
+def test_rank_proof_after_top_ten_have_exited(monkeypatch, market, prefix):
+    w = n.session(market, "2026-12-30")
+    dt = w.open + timedelta(minutes=10)
+    rows = {}
+    for i in range(20):
+        k = f"{prefix}{i:04}"
+        rows[k] = {
+            "code": k,
+            "market": market,
+            "name": k,
+            "px": 10,
+            "volume": 10000,
+            "amount": 2e8,
+            "hi": 10.1,
+            "lo": 9,
+            "change": 4,
+            "stamp": dt.astimezone(universe.feeds.tz(market)).isoformat(),
+        }
+    keys = list(rows)
+    ended = [
+        dict(
+            universe.make_plan(universe.screen(rows[k]), w.day, w.open),
+            phase="invalid",
+            seen=(dt - n.MINUTE).isoformat(),
+            last=8,
+        )
+        for k in keys[:10]
+    ]
+    state = {
+        "directory82-" + market: {"date": w.day, "keys": keys},
+        "market82": {market: {"day": w.day, "plans": [], "ended": ended}},
+    }
+    app = SimpleNamespace(get=state.get, put=state.__setitem__, now=lambda: dt)
+    scanner = universe.Scanner(app)
+    monkeypatch.setattr(universe, "quotes", AsyncMock(return_value=rows))
+    asyncio.run(scanner.scan(None, market))
+    result = scanner.results[market]
+    assert [r["code"] for r in result["leaders"]] == keys[:10]
+    assert [p["code"] for p in result["plans"]] == keys[10:15]
+    assert [r["code"] for r in result["rankTail"]] == keys[10:15]
+    assert [r["code"] for r in result["nextUp"]] == keys[15:]
+    audit = n.Audit(w)
+    audit.batch(result, dt)
+    assert not audit.s["faults"]
+    assert audit.s["scans"][-1]["rankTail"] == result["rankTail"]
+    assert "无法复算" in n.check_rank(dict(result, rankTail=[]))
+    assert n.check_rank(dict(result, rankTail=result["rankTail"][::-1])) == "排名顺序异常"
+    result["plans"][-1]["stop"] += 0.01
+    assert n.check_rank(result) == "初始锁价不符"
+
+
 def test_reboot_and_auto_close_after_us_midnight(tmp_path):
     app, w = engine("2026-12-29", "US")
     path = tmp_path / w.day / "US.json"

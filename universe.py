@@ -301,6 +301,11 @@ async def quotes(client, keys, progress):
     basis, target = session(m, now)
     opened = feeds.active(m, now)
     close = close_time(m, basis)
+    refill_after = (
+        datetime.fromisoformat(progress["refillAfter"])
+        if progress.get("refillAfter")
+        else None
+    )
 
     def reason(row):
         current = (
@@ -308,7 +313,18 @@ async def quotes(client, keys, progress):
             if "asOf" in progress
             else datetime.now(feeds.CN)
         )
-        return reject(row, basis, current, opened, close)
+        result = reject(row, basis, current, opened, close)
+        if not result and refill_after:
+            # Only the targeted refill batch needs a post-exit live print.
+            # An otherwise rankable primary snapshot can still predate the exit.
+            stamp = datetime.fromisoformat(row["stamp"])
+            if (
+                row.get("closeOnly")
+                or stamp < refill_floor(refill_after, current)
+                or not feeds.active(m, stamp)
+            ):
+                return "stale"
+        return result
 
     # Keep missing codes first. Don't retry suspended stocks or erase conflicts.
     # A current auction print is not a missing prior close. Keep the
@@ -340,7 +356,7 @@ async def quotes(client, keys, progress):
             row = more.get(k)
             if not row or row.get("code") != k or row.get("market") != m:
                 continue
-            if k in rows and reason(row) is not None:
+            if (k in rows or refill_after) and reason(row) is not None:
                 continue
             if k in rows:
                 recovered += 1
@@ -376,10 +392,13 @@ async def recheck_refills(client, rows, held, market, day, clock, exit_time):
         return 0
     try:
         async with asyncio.timeout(6):
-            latest = await quotes(client, keys, {"asOf": now.isoformat()})
+            latest = await quotes(
+                client, keys, {"asOf": now.isoformat(), "refillAfter": floor.isoformat()}
+            )
     except (TimeoutError, httpx.HTTPError, OSError):
         latest = {}
     received = clock()
+    floor = refill_floor(exit_time, received)
     for k in keys:
         row = latest.get(k)
         if (
@@ -388,7 +407,8 @@ async def recheck_refills(client, rows, held, market, day, clock, exit_time):
             and row.get("market") == market
             and not row.get("closeOnly")
             and valid(row, day, received, True)
-            and datetime.fromisoformat(row["stamp"]) >= floor
+            and (stamp := datetime.fromisoformat(row["stamp"])) >= floor
+            and feeds.active(market, stamp)
         ):
             # Re-screen even if the new price no longer qualifies.
             rows[k] = row
@@ -801,6 +821,18 @@ class Scanner:
             recovered=status.get("recovered", 0),
             deferred=status.get("deferred", 0),
         )
+        # Previously closed names can occupy the entire visible leaderboard.
+        # Retain the ranking through the last new lock for independent replay.
+        beyond = {
+            p["code"] for p in plans if p.get("created") == result["at"]
+        } - {r["code"] for r in result["leaders"]}
+        if beyond:
+            tail = result["rankTail"] = []
+            for row in ranked[10:]:
+                tail.append({k: row[k] for k in ("code", "score", "stamp", "hi", "lo")})
+                beyond.discard(row["code"])
+                if not beyond:
+                    break
         updated = self.results | {m: result}
         self.app.put("market82", updated)
         self.results = updated

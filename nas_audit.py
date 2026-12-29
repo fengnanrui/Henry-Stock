@@ -105,9 +105,14 @@ def transition(plan, phase, px):
 
 def check_rank(scan):
     """Reconstruct slots at batch completion, even when an exit intervened."""
-    leaders, waiting = scan["leaders"], scan["nextUp"]
-    if leaders != sorted(leaders, key=lambda p: (-p["score"], p["code"])):
+    leaders = scan["leaders"] + scan.get("rankTail", [])
+    waiting = scan["nextUp"]
+    if len({r["code"] for r in leaders}) != len(leaders) or leaders != sorted(
+        leaders, key=lambda p: (-p["score"], p["code"])
+    ):
         return "排名顺序异常"
+    if waiting != sorted(waiting, key=lambda p: (-p["score"], p["code"])):
+        return "候补次序不符"
     ranked = list({r["code"]: r for r in leaders + waiting}.values())
     t = parse(scan["at"])
     done = [p for p in scan["ended"] if parse(p["seen"]) <= t]
@@ -308,7 +313,7 @@ class Audit:
                 self.fault(scan["at"] + " " + error)
             s["scans"].append(
                 {
-                    **pick(scan, SCALARS),
+                    **pick(scan, SCALARS + " rankTail"),
                     "check": error,
                     "leaders": [[x["code"], x["score"]] for x in scan["leaders"]],
                     "nextUp": [x["code"] for x in scan["nextUp"]],
