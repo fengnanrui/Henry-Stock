@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -84,6 +85,28 @@ def test_android_alert_age(desk, stamp, day, expected):
     deliver()
     assert state == {"last": 1, "pending": 0}
     assert len(sent) == 1 and (sent[0][1] == "buy") == expected
+
+
+def test_android_retries_unconfirmed_history_without_replaying_buy(desk):
+    db, state, sent, deliver = desk
+    db.execute(
+        "insert into alerts values (1, '12-31 22:00:00', 'buy', 'scan82-usT-triggered', '2026-12-31')"
+    )
+    engine = threading.get_ident()
+    workers = []
+
+    def unconfirmed(_):
+        workers.append(threading.get_ident())
+        return False
+
+    deliver(unconfirmed)
+    assert workers and engine not in workers
+    assert state == {"last": 0, "pending": 1}
+    deliver()
+    deliver()
+    assert state == {"last": 1, "pending": 0}
+    assert len(sent) == 2 and sent[0] == sent[1]
+    assert "1 条历史信号" in sent[1][1] and "buy" not in sent[1][1]
 
 
 @pytest.mark.parametrize("count", [2, 107])

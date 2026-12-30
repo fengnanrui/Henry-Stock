@@ -5,15 +5,20 @@ import android.content.*;
 import android.content.pm.ServiceInfo;
 import android.os.*;
 import android.net.*;
+import android.service.notification.StatusBarNotification;
 import com.chaquo.python.Python;
 import com.chaquo.python.PyObject;
 import com.chaquo.python.android.AndroidPlatform;
 import java.io.*;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.concurrent.*;
 import org.json.JSONObject;
 
 public class Monitor extends Service {
  static final String CHANNEL="monitor", ALERT="price";
+ // Leave room below the system limit for the foreground service and auto-groups.
+ private static final int SIGNAL_LIMIT=40;
  static final String TIMEOUT_AT="timeoutAt";
  private static final String STOP="local.guanchao.STOP_MONITOR";
  private static volatile String watchState="正在启动买卖条件监测";
@@ -70,7 +75,33 @@ public class Monitor extends Service {
             title=parts[2]+" · "+parts[3];
             summary=(parts[5].endsWith(" · NAS")?"NAS 模拟 · ":"模拟 · ")+parts[1]+" · "+parts[4];
         }
-        return postAlert(c,"signal",id,title,summary,msg);
+        if(!channelEnabled(c,ALERT))return false;
+        NotificationManager manager=c.getSystemService(NotificationManager.class);
+        ArrayList<StatusBarNotification> signals=new ArrayList<>();
+        for(StatusBarNotification n:manager.getActiveNotifications()){
+            if(!isSignal(n))continue;
+            if(n.getId()==id)return true;
+            signals.add(n);
+        }
+        if(signals.size()>=SIGNAL_LIMIT){
+            signals.sort(Comparator.comparingLong(StatusBarNotification::getPostTime)
+                .thenComparingInt(StatusBarNotification::getId));
+            for(int i=0;i<=signals.size()-SIGNAL_LIMIT;i++){
+                manager.cancel("signal",signals.get(i).getId());
+            }
+        }
+        if(!postAlert(c,"signal",id,title,summary,msg))return false;
+        // notify() can return normally when Android drops a post at its quota.
+        for(int attempt=0;attempt<6;attempt++){
+            SystemClock.sleep(50);
+            for(StatusBarNotification n:manager.getActiveNotifications()){
+                if(n.getId()==id && isSignal(n))return true;
+            }
+        }
+        return false;
+    }
+    private static boolean isSignal(StatusBarNotification n){
+        return "signal".equals(n.getTag()) && ALERT.equals(n.getNotification().getChannelId());
     }
  }
  static boolean postAlert(Context c,String tag,int id,String title,String summary,String text){

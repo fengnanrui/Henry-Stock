@@ -130,9 +130,13 @@ async def deliver(app, callback, state, tick=None):
     latest = (tick if tick is not None else await app.tick())["last"]
     if latest <= state["last"]:
         return
-    for ident, msg in await notification_batch(app, state["last"], latest):
+    posts = await notification_batch(app, state["last"], latest)
+    for index, (ident, msg) in enumerate(posts):
+        if index:
+            await asyncio.sleep(0.2)
         try:
-            accepted = callback.push(int(ident), str(msg))
+            # Android checks active notifications before acknowledging each post.
+            accepted = await asyncio.to_thread(callback.push, int(ident), str(msg))
         except Exception:  # noqa: BLE001 -- a Java posting failure must not stop the engine
             accepted = False
         if not accepted:
